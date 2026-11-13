@@ -198,7 +198,7 @@ def match(text: str) -> tuple:
             key = ' '.join(words[a:a + n])
             if all(w in ALLOWED or w in DEFUNCT for w in words[a:a + n]):
                 continue   # « le maire », « le president »: words of the question
-            hits = c['people'].get(key) or c['compact'].get(key.replace(' ', ''))
+            hits = c['people'].get(key) or (c['compact'].get(key.replace(' ', '')) if _joinable(words[a:a + n]) else None)
             if hits:
                 return hits, set(words[a:a + n]), 'nom'
     # 2. a typo in a national figure's full name (« gerard larche », « laurent nune », « yaelle braun pivet »)
@@ -218,7 +218,7 @@ def match(text: str) -> tuple:
                 key = ' '.join(words[a:a + n])
                 if key in DEFUNCT or len(key) < 4 or all(w in ALLOWED or w in DEFUNCT for w in key.split()):
                     continue   # « le maire », « le president »: words of the question, not a surname
-                hits = c['surnames'].get(key) or c['surnames'].get(key.replace(' ', ''))
+                hits = c['surnames'].get(key) or (c['surnames'].get(key.replace(' ', '')) if _joinable(key.split()) else None)
                 if hits and len(hits) == 1:
                     return hits, set(words[a:a + n]), 'famille'
                 if hits and len({h['nom'] for h in hits}) == 1:
@@ -244,6 +244,12 @@ def _foremost(hits: list) -> Optional[dict]:
     if len(ranked) > 1 and _rank(ranked[0]) >= 2 and _rank(ranked[0]) > _rank(ranked[1]):
         return ranked[0]
     return None
+
+
+def _joinable(words: list) -> bool:
+    """Words that may be one name written in several pieces (« le maire » for Lemaire, « braun pivet »): never
+    one-letter words (« il y a de » had become « Yade », Rama Yade) nor only words of the question."""
+    return all(len(w) >= 2 for w in words) and not all(w in ALLOWED or len(w) <= 2 for w in words)
 
 
 def _typed(text: str, name_words: set) -> str:

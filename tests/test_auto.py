@@ -238,6 +238,7 @@ class JournalNovember13Test(unittest.TestCase):
         else:
             self.assertEqual(r['personnes'][0]['nom'], 'Christine Lagarde')
         self.assertNotIn('attention', personnes.tool('Gérard Larcher'))
+        self.assertIsNone(personnes.answer('Combien il y a de contribuables en'))   # « y a de » is not Rama Yade
 
     def test_a_place_beats_the_figure_of_the_same_name(self):
         for q, place in (('Marseille', '**Marseille**'), ('marseille', '**Marseille**'), ('Thiers', '**Thiers**')):
