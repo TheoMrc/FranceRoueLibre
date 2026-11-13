@@ -49,8 +49,12 @@ def load(path: Path) -> None:
         by_name: Dict[str, List[int]] = {}
         by_cp: Dict[str, List[int]] = {}
         by_first: Dict[str, List[int]] = {}
+        by_token: Dict[str, List[int]] = {}   # « brehat » → Île-de-Bréhat: the words of a name after its first one
         for i, (code, name, dep, pop, cps, last) in enumerate(d['rows']):
             n = norm(name)
+            for token in set(n.split()[1:]):
+                if len(token) >= 5:
+                    by_token.setdefault(token, []).append(i)
             rows.append({'insee': code, 'nom': name, 'dep': dep, 'dep_nom': d['deps'].get(dep, ''), 'population': pop,
                          'codes_postaux': cps.split(), 'projets_annee': last or None, '_n': n})
             by_name.setdefault(n, []).append(i)
@@ -87,7 +91,7 @@ def load(path: Path) -> None:
         except (OSError, ValueError, KeyError):
             pass
         regions = {norm(r['region']): r['region'] for r in rows if r.get('region')}
-        _data.update(path=stamp, rows=rows, by_name=by_name, by_cp=by_cp, by_first=by_first, deps=deps, old=old, regions=regions)
+        _data.update(path=stamp, rows=rows, by_name=by_name, by_cp=by_cp, by_first=by_first, by_token=by_token, deps=deps, old=old, regions=regions)
 
 
 def _edits(a: str, b: str, limit: int) -> int:
@@ -137,6 +141,25 @@ def links(c: dict, base: str = '') -> list:
         for l in out:
             l['url'] = f'{base.rstrip("/")}/{l["url"]}'
     return out
+
+
+VOWEL = re.compile(r'^[aeiouyhâàäéèêëîïôöûüùœ]', re.I)
+
+
+def of(name: str) -> str:
+    """« de Lyon », « d’Annecy », « du Havre », « des Mureaux »."""
+    n = str(name or '')
+    if n.startswith('Le '):
+        return f'du {n[3:]}'
+    if n.startswith('Les '):
+        return f'des {n[4:]}'
+    return f'd’{n}' if VOWEL.match(n) else f'de {n}'
+
+
+def at(name: str) -> str:
+    """« à Lyon », « au Havre », « aux Mureaux »."""
+    n = str(name or '')
+    return f'au {n[3:]}' if n.startswith('Le ') else f'aux {n[4:]}' if n.startswith('Les ') else f'à {n}'
 
 
 def _view(i: int, match: str, former: str = '', year: int = 0) -> dict:
@@ -245,7 +268,13 @@ def _find(q: str, limit: int) -> dict:
         if rest:  # « 57700 Hayange »: the name picks among the communes of the postal code
             name = ' '.join(rest)
             picked = [i for i in ids if rows[i]['_n'] == name or rows[i]['_n'].startswith(name)]
-            ids = picked or [i for i in ids if _edits(rows[i]['_n'], name, 2) <= 2] or ids
+            picked = picked or [i for i in ids if _edits(rows[i]['_n'], name, 2) <= 2]
+            if not picked:  # « depense commune 64260 buzy », « Combien d association à Albert 80300 »: the commune of
+                # that postal code named among the other words (the longest name when several are)
+                inside = [i for i in ids if f' {rows[i]["_n"]} ' in f' {name} ']
+                longest = max((len(rows[i]['_n']) for i in inside), default=0)
+                picked = [i for i in inside if len(rows[i]['_n']) == longest]
+            ids = picked or ids
         out.update(type='code_postal', communes=[_view(i, 'code_postal') for i in rank(ids)[:limit]])
         if not ids and cps[0][:2] in _data['deps'] and not rest:
             d = cps[0][:3] if cps[0].startswith('97') else ('2A' if cps[0].startswith('20') else cps[0][:2])
@@ -276,6 +305,10 @@ def _find(q: str, limit: int) -> dict:
         return out
     if former:
         out.update(type='ancienne_commune', communes=former)
+        return out
+    if len(words) == 1 and len(q) >= 5 and _data.get('by_token', {}).get(q):
+        # « bréhat »: Île-de-Bréhat, the communes that bear that word in their name (it was read as Bréhal, misspelt)
+        out.update(type='debut', communes=[_view(i, 'mot_du_nom') for i in rank(_data['by_token'][q])[:limit]])
         return out
     if len(q) >= 4:  # a typo: « Carcassone », « Le havrr », « Baumes les dames »
         tol = 1 if len(q) <= 6 else 2

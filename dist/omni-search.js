@@ -158,6 +158,8 @@
       const groups = isQuestion(q)
         ? [['Demander à la Loupe', loupe], ['Sur le site', site], ['Chercher dans les dépenses', spend]]
         : placeFirst ? [[placeTitle, place], ['Sur le site', site], ['Chercher dans les dépenses', spend], ['Remontées citoyennes', cited], ['Demander à la Loupe', loupe]]
+          /* a commune read inside other words (« Christine Lagarde » names Lagarde, a village): never what Enter follows */
+          : where?.type === 'dans_la_phrase' ? [['Sur le site', site], ['Chercher dans les dépenses', spend], [placeTitle, place], ['Remontées citoyennes', cited], ['Demander à la Loupe', loupe]]
           : [['Sur le site', site], [placeTitle, place], ['Chercher dans les dépenses', spend], ['Remontées citoyennes', cited], ['Demander à la Loupe', loupe]];
       items = [];
       panel.innerHTML = groups.filter(([, list]) => list.length).map(([title, list]) => `<div class="omni__group"><p class="omni__group-title">${esc(title)}</p>${list.map(it => {

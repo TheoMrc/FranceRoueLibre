@@ -281,7 +281,7 @@ def _beneficiary(siren: str) -> Optional[dict]:
     lines += ['', f'Limites : {" ; ".join(limits)}. L’argent public réellement reçu peut donc être plus élevé.']
     more = ['Qu’est-ce que le FONJEP ?'] if any('FONJEP' in (r[4] or '').upper() for r in rows) else []
     if org.get('commune_du_siege'):
-        more.insert(0, f'Quelles associations de {org["commune_du_siege"].title()} reçoivent le plus de subventions de l’État ?')
+        more.insert(0, f'Quelles associations {places.of(_town(org["commune_du_siege"]))} reçoivent le plus de subventions de l’État ?')
     if more:
         lines += ['', 'Pour aller plus loin :'] + [f'- {m}' for m in more[:2]]
     sources = [{'title': f'Recherche du SIREN {siren} sur le site', 'url': f'{S.SITE_URL}/recherche.html?q={siren}'},
@@ -290,6 +290,18 @@ def _beneficiary(siren: str) -> Optional[dict]:
         sources.append({'title': 'Annuaire des entreprises', 'url': org['fiche']})
     lines += ['', 'Sources : ' + ' ; '.join(f'[{x["title"]}]({x["url"]})' for x in sources)]
     return {'reply': '\n'.join(lines), 'sources': sources, 'beneficiaire': {'siren': siren, 'nom': name, 'total_eur': round(total)}}
+
+
+def _town(siege: str) -> str:
+    """« LE MANS », « VILLEFRANCHE-DE-ROUERGUE » as the site writes them: Le Mans, Villefranche-de-Rouergue."""
+    try:
+        places.load(S.DATA_DIR / 'web' / 'communes-lookup.json')
+        hit = places.find(siege)
+        if hit['type'] == 'nom' and hit['communes']:
+            return hit['communes'][0]['nom']
+    except Exception:  # noqa: BLE001
+        pass
+    return str(siege).title()
 
 
 def money(v: float) -> str:
@@ -335,6 +347,8 @@ def answer(messages: list) -> Optional[dict]:
     users = [m for m in messages if m.get('role') == 'user']
     first = len(users) == 1
     text = str(messages[-1].get('text') or '')
+    if personnes.literal(text):   # « Je cherchais vraiment « Colbié » » after a corrected spelling: no second correction
+        return None
     res = _siren_or_level(text)
     if res:
         return res
@@ -396,6 +410,45 @@ def _siren_or_level(text: str) -> Optional[dict]:
     return None
 
 
+def _or_the_level(res: dict, c: dict) -> dict:
+    """A commune that bears the name of a département or of a region (La Réunion in Lot-et-Garonne, Vienne in Isère,
+    Aube in Moselle): the answer says which one it is about and offers the département or the region, one button away.
+    In the journal, readers of the island of La Réunion kept landing on the village of 480 inhabitants."""
+    n = places.norm(c['nom'])
+    dep = next((d for d in places._data.get('deps', {}).values() if d['_n'] == n and d['code'] != c['dep']), None)
+    region = places._data.get('regions', {}).get(n)
+    if not dep and not (region and region != c.get('region')):
+        return res
+    more = []
+    if dep:
+        more.append(f'- Quelles sont les informations disponibles sur les dépenses du département {dep["nom"]} ({dep["code"]}) ?')
+    if region:
+        more.append(f'- Quelles sont les informations disponibles sur les dépenses de la région {region} ?')
+    what = ' et '.join(x for x in (f'un département ({dep["code"]})' if dep else '', 'une région' if region else '') if x)
+    head = (f'Il s’agit ici de la **commune** {places.of(c["nom"])}, {c["dep_nom"]} ({c["dep"]}). {c["nom"]} est aussi {what} : '
+            f'voir plus bas.\n\n')
+    return dict(res, reply=head + res['reply'] + '\n\nPour aller plus loin :\n' + '\n'.join(more))
+
+
+def _everyday(q: str) -> bool:
+    """True when every word typed is a common word of the published spending lines (« tramway », « camping »,
+    « églises »: hundreds of lines each): a subject, not a commune name with a typo or a word of a commune's name.
+    The vocabulary is the one that tells gibberish apart (charabia.py); while it loads, or without the search index,
+    nothing is held back."""
+    from . import charabia
+    voc = charabia._voc if charabia._voc.get('ready') else {}
+    words = [w for w in places.norm(q).split() if w.isalpha()]
+    if not voc or not words:
+        return False
+    return all(w in voc.get('common', ()) for w in words)
+
+
+def _other_words(q: str, c: dict) -> list:
+    """Words typed with a postal code that are neither the commune, its département nor filler (« mairie », « ville »)."""
+    known = set(places.norm(c['nom']).split()) | set(places.norm(c.get('dep_nom', '')).split()) | places.FILLER | {'st', 'ste'}
+    return [w for w in places.norm(q).split() if w not in known and not w.isdigit() and w != c['dep'].lower()]
+
+
 def _place_answer(text: str) -> Optional[dict]:
     q = place_of(text)
     if not q:
@@ -418,7 +471,21 @@ def _place_answer(text: str) -> Optional[dict]:
         elif found['type'] == 'code_postal' and len(communes) > 1:
             res = _postal(q, communes)
         elif len(communes) == 1 or (found['type'] == 'approchant' and communes):
-            res = _commune(communes[0]['insee'])
+            c = communes[0]
+            if found['type'] == 'code_postal' and _other_words(q, c):
+                return None   # « taxe foncière loubedat 32110 »: more than a place, the model reads the rest
+            if c.get('correspondance') in ('approchant', 'mot_du_nom') and _everyday(q):
+                return None   # « Tramway » is a word of the spending lines, not the village of Trambly misspelt
+            res = _commune(c['insee'])
+            if res and found['type'] == 'approchant':   # « Colbié » read as Corbie: said first, with a way to disagree
+                from . import personnes
+                res = dict(res, reply='\n'.join(personnes.fixed_lines(f'{c["nom"]} ({c["dep"]})', q)) + '\n' + res['reply'])
+            elif res and c.get('ancien_nom'):
+                since = f' depuis {c["ancienne_depuis"]}' if c.get('ancienne_depuis') else ''
+                res = dict(res, reply=f'« {c["ancien_nom"]} » est une ancienne commune, rattachée à **{c["nom"]}**{since} : '
+                                      f'ses comptes sont publiés avec ceux {places.of(c["nom"])}.\n\n' + res['reply'])
+            if res:
+                res = _or_the_level(res, c)
         else:
             return None
     except Exception:  # noqa: BLE001 - any trouble: the model answers instead

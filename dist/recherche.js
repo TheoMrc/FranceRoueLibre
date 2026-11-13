@@ -125,7 +125,7 @@
     let found = [];
     try { const r = await fetch(`api/personne?q=${encodeURIComponent(q)}`); found = r.ok ? (await r.json()).personnes || [] : []; } catch { found = []; }
     if (runId !== state.run || !found.length) return;
-    box.innerHTML = `<p class="sr-place__head">${found.length > 1 ? 'Élus de ce nom' : 'Personnalité publique'} · le site publie l’argent public par organisme, pas par personne</p><div class="sr-place__grid">${found.map(p =>
+    box.innerHTML = `<p class="sr-place__head">${found.length > 1 ? 'Élus de ce nom' : found[0].approchant ? 'Vouliez-vous dire cette personnalité publique ? (orthographe approchante)' : 'Personnalité publique'} · le site publie l’argent public par organisme, pas par personne</p><div class="sr-place__grid">${found.map(p =>
       `<div class="sr-place__card"><span class="sr-place__pin">${PERSON}</span><span class="sr-place__body"><strong>${esc(p.nom)}</strong><small>${esc([...p.mandats, ...p.parcours.slice(0, p.mandats.length ? 1 : 3)].slice(0, 4).join(' · '))}</small></span>`
       + `<span class="sr-place__links">${p.wikipedia ? `<div class="frl-chips-wrap"><div class="frl-chips"><a class="frl-chip frl-chip--commune" href="${esc(p.wikipedia)}" rel="noopener" target="_blank"><span>Wikipédia</span></a></div></div>` : ''}</span></div>`).join('')}</div>`
       + (found.length === 1 ? loupeButton(found[0].question, `Ce que coûtent ses fonctions : demander à la Loupe`) : '');
@@ -185,6 +185,7 @@
     const runId = ++state.run;
     const stale = () => runId !== state.run;
     state.q = q.trim(); state.words = S.tokens(state.q); state.prefix = S.wantsPrefix(state.q); state.from = from; state.exact = exact;
+    state.loose = null;
     state.src = 0; state.shown = PAGE; state.details = new Map();
     state.labels = { who: new Map(), extra: new Map() };
     $('srInput').value = state.q;
@@ -204,12 +205,19 @@
     progress.started = performance.now();
     try {
       await showProgress(5, 'Recherche sur le serveur');
-      const api = await apiSearch(state.q, state.prefix);
+      const api = await apiSearch(state.q, state.prefix, !exact);
       if (stale()) return;
       if (api) {
         // Searched on the server, next to the index (server/search_api.py): totals, rankings and the largest lines.
-        state.mode = 'api'; state.api = api; state.stats = api.stats;
-        state.rows = api.top.map(row => { state.details.set(row.id, row); return { ...row, whoKey: row.who || row.siren ? `${row.who}|${row.siren}` : null, extraKey: row.extra }; });
+        const useApi = found => {
+          state.mode = 'api'; state.api = found; state.stats = found.stats; state.details = new Map();
+          state.rows = found.top.map(row => { state.details.set(row.id, row); return { ...row, whoKey: row.who || row.siren ? `${row.who}|${row.siren}` : null, extraKey: row.extra }; });
+        };
+        useApi(api);
+        // « médiathèque Bessières », « hôpital d'Ajaccio », « croix rouges »: the words are found nowhere side by side
+        // as typed, the API answered with the phrase without its plurals or with the lines that hold every word
+        // (souple=1, server/search_api.py): those lines are shown, and the page says so
+        if (api.lines && api.mode) state.loose = { mode: api.mode, words: api.requete || state.words.join(' ') };
         if (!api.lines && !exact && !from) {
           // « croix rouges », « mega bassines »: the phrase exists in the singular
           const single = state.words.map(w => w.length >= 5 && /[sx]$/.test(w) && !/(ss|us|is)$/.test(w) ? w.slice(0, -1) : w).join(' ');
@@ -294,12 +302,12 @@
   }
 
   let apiDown = false;
-  async function apiSearch(q, prefix) {
+  async function apiSearch(q, prefix, loose = false) {
     if (apiDown) return null;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     try {
-      const response = await fetch(`api/search?q=${encodeURIComponent(q)}${prefix ? '&prefix=1' : ''}`, { signal: controller.signal });
+      const response = await fetch(`api/search?q=${encodeURIComponent(q)}${prefix ? '&prefix=1' : ''}${loose ? '&souple=1' : ''}`, { signal: controller.signal });
       if (response.status === 404 || response.status === 405) { apiDown = true; return null; } // no API on this copy of the site
       if (!response.ok || !/json/.test(response.headers.get('content-type') || '')) return null;
       const data = await response.json();
@@ -376,7 +384,7 @@
     const parts = [];
     const sources = Object.entries(t.bySrc).sort((a, b) => b[1].amount - a[1].amount);
     const period = Number.isFinite(t.first) ? (t.first === t.last ? `en ${t.first}` : `de ${t.first} à ${t.last}`) : '';
-    if (t.lines) parts.push(`<p class="sr-lead">${q} apparaît dans <strong>${count(t.lines)} ligne${t.lines > 1 ? 's' : ''} de dépense publique</strong> ${period}, pour un total de <strong>${money(t.amount)}</strong>${state.mode === 'frequent' ? ' (mot exact)' : ''}.</p>`);
+    if (t.lines) parts.push(`<p class="sr-lead">${state.loose?.mode === 'mots' ? `Les mots de ${q} apparaissent ensemble` : `${q} apparaît`} dans <strong>${count(t.lines)} ligne${t.lines > 1 ? 's' : ''} de dépense publique</strong> ${period}, pour un total de <strong>${money(t.amount)}</strong>${state.mode === 'frequent' ? ' (mot exact)' : ''}.</p>`);
     if (sources.length) parts.push(`<p>${sources.length > 1 ? 'Répartition : ' : 'Source : '}${sources.map(([src, s]) => `${esc(S.SOURCES[src].phrase)} (${count(s.n)} ligne${s.n > 1 ? 's' : ''}, ${money(s.amount)}, ${pct(s.amount, t.amount)})`).join(' ; ')}.</p>`);
     const facts = [];
     if (whoTop[0]) facts.push(`le premier bénéficiaire ou acheteur est <strong>${sirenLink(whoTop[0].siren, /^\d{9}$/.test(whoTop[0].label) ? null : esc(whoTop[0].label))}</strong> (${money(whoTop[0].value)} sur ${count(whoTop[0].n)} ligne${whoTop[0].n > 1 ? 's' : ''})`);
@@ -388,6 +396,9 @@
     if (facts.length) parts.push(`<p>Dans ces lignes, ${facts.join(' ; ')}.</p>`);
     if (t.fwLines) parts.push(`<p>En plus, ${count(t.fwLines)} accord${t.fwLines > 1 ? 's' : ''}-cadre${t.fwLines > 1 ? 's' : ''} affiche${t.fwLines > 1 ? 'nt' : ''} ${money(t.fwAmount)} de plafonds : ce sont des montants maximums autorisés, pas des dépenses, ils ne sont donc pas additionnés.</p>`);
     if (t.budgetLines) parts.push(`<p>${count(t.budgetLines)} ligne${t.budgetLines > 1 ? 's' : ''} du budget de l’État 2026 (${money(t.budgetAmount)}) contien${t.budgetLines > 1 ? 'nent' : 't'} aussi ce mot dans l’intitulé d’un programme ou d’une dépense : elles portent sur des politiques entières, comptées à part.</p>`);
+    if (state.loose) parts.unshift(`<p class="sr-didyoumean">Aucune ligne ne contient « ${esc(state.q)} » mot à mot : résultats affichés pour ${state.loose.mode === 'mots'
+      ? `<strong>les lignes qui contiennent tous ces mots</strong>, pas forcément côte à côte`
+      : `<strong>« ${esc(state.loose.words)} »</strong>`}. <a href="?q=${encodeURIComponent(state.q)}&exact=1">Chercher uniquement « ${esc(state.q)} »</a></p>`);
     if (state.from) parts.unshift(`<p class="sr-didyoumean">Aucun résultat pour « ${esc(state.from)} » : résultats affichés pour le mot le plus proche, <strong>« ${esc(state.q)} »</strong>. <a href="?q=${encodeURIComponent(state.from)}&exact=1">Chercher uniquement « ${esc(state.from)} »</a></p>`);
     if (state.prefix) parts.push(`<p class="sr-caveat">Le signe * cherche tous les mots qui commencent par « ${esc(state.words[state.words.length - 1])} ».</p>`);
     if (state.mode === 'broad') parts.push(`<p class="sr-warning">Plus de ${count(MAX_ROWS)} lignes correspondent : seules les ${count(MAX_ROWS)} premières sont analysées. Précisez la recherche (deux mots, une expression).</p>`);
@@ -423,7 +434,12 @@
       $('srSummary').insertAdjacentHTML('beforeend', loupeButton(question, 'Le résumé de cet organisme par la Loupe'));
       openLoupe(question, true);
     }
-    if ($('srHints')) hints(state.q, state.run);
+    if ($('srHints')) {
+      hints(state.q, state.run);
+      // a question typed in the spending search (« Combien gagne le maire de Dinard ? »): nothing in the labels, but the
+      // Loupe may answer it from the data, at no cost (a commune, a public figure, a saved answer): it opens then, only then
+      if (state.words.length >= 3) openLoupe(state.q, true);
+    }
     const chips = Object.keys(t.all).map(Number).sort((a, b) => t.all[b] - t.all[a]);
     $('srSources').innerHTML = chips.length ? [`<button type="button" data-src="0" class="${state.src ? '' : 'active'}">Toutes (${count(Object.values(t.all).reduce((s, n) => s + n, 0))})</button>`,
       ...chips.map(src => `<button type="button" data-src="${src}" class="${state.src === src ? 'active' : ''}">${esc(S.SOURCES[src].short)} (${count(t.all[src])})</button>`)].join('') : '';

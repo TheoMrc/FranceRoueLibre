@@ -225,6 +225,12 @@
   border-radius: 12px; background: var(--c-bg); cursor: pointer; animation: ai-in .35s calc(var(--i) * .07s) var(--ai-ease) both; transition: border-color .2s, transform .2s var(--ai-spring), background .2s; }
 .ai-next button::before { content: "→ "; color: var(--c-teal-500); }
 .ai-next button:hover { border-color: var(--c-teal-500); transform: translateX(2px); }
+/* an answer given for a corrected spelling: the notice, and the button to say « I meant what I wrote » */
+.ai-text .ai-fix { font-size: .84rem; color: var(--c-muted); margin: 0 0 .3rem; }
+.ai-text .ai-fix strong { color: var(--c-ink); }
+.ai-next--fix { margin: 0 0 .85rem; }
+.ai-next--fix button { font-size: .8rem; padding: .28rem .65rem; }
+.ai-next--fix button::before { content: "↩ "; }
 .ai-foot { display: flex; align-items: center; gap: .5rem; margin-top: .55rem; font-size: .72rem; color: var(--c-muted); }
 .ai-foot:empty { display: none; }
 .ai-foot .ai-prov { padding: .1rem .45rem; border-radius: 999px; background: var(--c-bg); border: 1px solid var(--c-line); }

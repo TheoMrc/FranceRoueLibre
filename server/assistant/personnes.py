@@ -176,9 +176,17 @@ QUOTED = re.compile(r'^\s*combien d[’\']argent public (?:re[çc]oit|touche|a r
 
 def find(text: str) -> tuple:
     """([people], words of the question that are the name) for a question that names a public figure, else ([], set())."""
+    entries, words, _ = match(text)
+    return entries, words
+
+
+def match(text: str) -> tuple:
+    """find(), plus how the name was recognised: 'nom' (the full name as written, spaces and accents aside),
+    'approchant' (a full name one or two letters away: the reader is told which name was understood, and can say he
+    meant what he wrote), 'famille' (a surname alone, borne by one national figure), '' (nobody)."""
     c = _load()
     if not c.get('people'):
-        return [], set()
+        return [], set(), ''
     raw = str(text or '')
     m = QUOTED.match(raw)
     q = norm(m.group(1) if m else raw)
@@ -192,7 +200,7 @@ def find(text: str) -> tuple:
                 continue   # « le maire », « le president »: words of the question
             hits = c['people'].get(key) or c['compact'].get(key.replace(' ', ''))
             if hits:
-                return hits, set(words[a:a + n])
+                return hits, set(words[a:a + n]), 'nom'
     # 2. a typo in a national figure's full name (« gerard larche », « laurent nune », « yaelle braun pivet »)
     if cue or len(words) <= 4:
         for n in range(min(4, len(words)), 1, -1):
@@ -202,7 +210,7 @@ def find(text: str) -> tuple:
                     continue
                 near = [k for k in c['national_keys'] if k[:1] == key[:1] and _close(k, key)]
                 if len(near) == 1:
-                    return c['people'][near[0]], set(words[a:a + n])
+                    return c['people'][near[0]], set(words[a:a + n]), 'approchant'
     # 3. a surname alone, when one national figure bears it (« macron », « larcher », « bayrou »)
     if cue or len(words) <= 3:
         for n in (3, 2, 1):
@@ -212,10 +220,53 @@ def find(text: str) -> tuple:
                     continue   # « le maire », « le president »: words of the question, not a surname
                 hits = c['surnames'].get(key) or c['surnames'].get(key.replace(' ', ''))
                 if hits and len(hits) == 1:
-                    return hits, set(words[a:a + n])
+                    return hits, set(words[a:a + n]), 'famille'
                 if hits and len({h['nom'] for h in hits}) == 1:
-                    return hits[:1], set(words[a:a + n])
-    return [], set()
+                    return hits[:1], set(words[a:a + n]), 'famille'
+                first = _foremost(hits) if hits else None
+                if first:
+                    return [first], set(words[a:a + n]), 'famille'
+    return [], set(), ''
+
+
+def _rank(e: dict) -> int:
+    labels = [str(f[0]).lower() for f in (e.get('wd') or {}).get('fonctions', [])]
+    if any('président de la république' in x for x in labels):
+        return 3
+    return 2 if any(x.startswith('premier ministre') for x in labels) else 1
+
+
+def _foremost(hits: list) -> Optional[dict]:
+    """Among national figures of the same surname, the President of the Republic or the Prime Minister when there is
+    one and only one: « Bayrou » is François Bayrou, not the senator Maurice Bayrou (1959-1977); « Mitterrand »,
+    « Raffarin ». Two ministers of the same name (Bruno and Sylvie Retailleau) stay undecided: the model asks."""
+    ranked = sorted(hits, key=_rank, reverse=True)
+    if len(ranked) > 1 and _rank(ranked[0]) >= 2 and _rank(ranked[0]) > _rank(ranked[1]):
+        return ranked[0]
+    return None
+
+
+def _typed(text: str, name_words: set) -> str:
+    """The name as the reader wrote it (« Christine lagarde »), cut out of the question."""
+    kept = [w for w in re.findall(r"[^\W\d_]+(?:[-’'][^\W\d_]+)*", str(text or '')) if set(norm(w).split()) & name_words]
+    return ' '.join(kept)[:80]
+
+
+def _place_name(text: str, name_words: set) -> bool:
+    """True when the words taken for a surname are the name of a commune, a département or a region (« Marseille »,
+    « Thiers », « Landes ») and the message says nothing else, or names a place of some size: the reader who types a
+    place alone wants the place, far more often than the senator or the former president of that name."""
+    from . import places
+    try:
+        places.load(Path(S.DATA_DIR) / 'web' / 'communes-lookup.json')
+        found = places.find(' '.join(w for w in norm(text).split() if w in name_words))
+    except Exception:  # noqa: BLE001 - without the lookup, the person stays
+        return False
+    if found['type'] not in ('nom', 'departement', 'region'):
+        return False
+    alone = set(norm(text).split()) <= name_words
+    big = any((c.get('population') or 0) >= 5000 for c in found['communes']) or found['type'] != 'nom'
+    return alone or big
 
 
 # ===================================================================================================== answer
@@ -307,7 +358,24 @@ def _presidency_budget() -> Optional[str]:
     return f'{float(m.group(1)):.1f} M€ en 2026'.replace('.', ',')
 
 
-def build(entries: list) -> Optional[dict]:
+FIXED = 'Résultat après correction automatique'
+LITERAL = re.compile(r'^\s*je (?:cherchais|cherche|voulais|veux|parlais|parle)(?: vraiment| bien)?(?: de| d[’\'])?\s*[«"“]\s*(.+?)\s*[»"”]\s*[.!?]*\s*$', re.I)
+
+
+def fixed_lines(understood: str, typed: str) -> list:
+    """The notice above an answer given for a corrected spelling, as a search engine does: what was understood, and a
+    button (the page turns the list into one, assistant.js) to say that the reader meant what he wrote."""
+    return [f'{FIXED} : **{understood}**', '', f'- Je cherchais vraiment « {typed} »', '']
+
+
+def literal(text: str) -> Optional[str]:
+    """« Je cherchais vraiment « Christine Lagarde » »: the words the reader stands by, never corrected again."""
+    m = LITERAL.match(str(text or ''))
+    return m.group(1) if m else None
+
+
+def build(entries: list, typed: str = '') -> Optional[dict]:
+    """typed: what the reader wrote when the name was recognised despite a typo (the answer says so first)."""
     if not entries:
         return None
     c = _load()
@@ -320,7 +388,8 @@ def build(entries: list) -> Optional[dict]:
     e = entries[0]
     wd = e.get('wd') or {}
     name = e['nom']
-    lines = [f'**{name}**' + (f' (décédé le {_date(wd["deces"])})' if wd.get('deces') else ''), '']
+    lines = fixed_lines(name, typed) if typed and norm(typed) != norm(name) else []
+    lines += [f'**{name}**' + (f' (décédé le {_date(wd["deces"])})' if wd.get('deces') else ''), '']
     if e['mandats']:
         head = c.get('rne_head') or {}
         lines.append(f'**Mandats en cours** (Répertoire national des élus, {head.get("miseAJourTexte", "")}) :')
@@ -368,7 +437,9 @@ def _wrap(lines: list, name: str, sources: list) -> dict:
 
 def tool(name: str) -> dict:
     """For the model (tools.personnalite): what the data says about a person, never a guess."""
-    entries, _ = find(name)
+    entries, name_words, how = match(name)
+    if how == 'famille' and [w for w in norm(name).split() if w not in name_words and w not in ALLOWED]:
+        entries = []   # « Christine Lagarde » is not « Jean-Christophe Lagarde »: a first name was given, it must match
     if not entries:
         return {'aucune': f'« {name} » ne figure ni au Répertoire national des élus (mandats en cours) ni parmi les '
                           'présidents, ministres et parlementaires de Wikidata : ne pas lui attribuer de fonction sans '
@@ -381,7 +452,13 @@ def tool(name: str) -> dict:
                     'deces': wd.get('deces', ''), 'wikipedia': wd.get('wikipedia', ''),
                     'remuneration_des_fonctions': [x.strip() for x in _pay_lines(e)]})
     c = _load()
-    return {'personnes': out, 'homonymes': len(entries) > 1,
+    warn = {}
+    if how == 'approchant':   # « Christine Lagarde » read as « Christine Lavarde »: perhaps a typo, perhaps someone else
+        warn = {'attention': f'« {name} » ne figure pas tel quel dans les données. Le nom le plus proche est '
+                             f'« {entries[0]["nom"]} » (ci-dessous) : une faute de frappe, ou une autre personne. Si le '
+                             'lecteur a confirmé son orthographe, ou si le contexte ne colle pas, ne lui attribue rien de '
+                             'cette fiche : cherche le nom exact sur le web et dis que le site ne l’a pas.'}
+    return warn | {'personnes': out, 'homonymes': len(entries) > 1,
             'sources': {'mandats': f'Répertoire national des élus, {(c.get("rne_head") or {}).get("miseAJourTexte", "")}',
                         'parcours': 'Wikidata (infobox Wikipédia)'},
             'note': 'Le site ne publie aucune dépense par personne. Pour les revenus et le patrimoine : déclarations de la HATVP.'}
@@ -389,7 +466,9 @@ def tool(name: str) -> dict:
 
 def cards(text: str) -> list:
     """Short cards for the search page: the public figures a search names, with their mandates and recent functions."""
-    entries, _ = find(text)
+    entries, name_words, how = match(text)
+    if how == 'famille' and _place_name(text, name_words):
+        return []   # « marseille », « thiers »: the commune's card is enough
     out = []
     for e in entries[:3]:
         wd = e.get('wd') or {}
@@ -401,7 +480,7 @@ def cards(text: str) -> list:
                 parcours.append(t)
         out.append({'nom': e['nom'], 'mandats': [_mandate_text(m) for m in e['mandats'][:4]], 'parcours': parcours[:4],
                     'wikipedia': wd.get('wikipedia', ''), 'deces': wd.get('deces', ''),
-                    'question': f'Combien nous coûte {e["nom"]} ?'})
+                    'question': f'Combien nous coûte {e["nom"]} ?'} | ({'approchant': True} if how == 'approchant' else {}))
     return out
 
 
@@ -410,12 +489,16 @@ def answer(text: str) -> Optional[dict]:
     something more precise (his retirement, a trip, an affair...)."""
     if len(str(text or '')) > 160:
         return None
+    if literal(text):
+        return None   # « Je cherchais vraiment « X » »: the model looks for X as written
     try:
-        entries, name_words = find(text)
+        entries, name_words, how = match(text)
     except Exception:  # noqa: BLE001
         return None
     if not entries:
         return None
+    if how == 'famille' and _place_name(text, name_words):
+        return None   # « Marseille », « Thiers »: the commune, not Hervé Marseille or Adolphe Thiers
     m = QUOTED.match(str(text or ''))
     q = norm(m.group(1) if m else text)
     place_words = set()
@@ -427,6 +510,6 @@ def answer(text: str) -> Optional[dict]:
     if leftover:
         return None
     try:
-        return build(entries)
+        return build(entries, _typed(m.group(1) if m else text, name_words) if how == 'approchant' else '')
     except Exception:  # noqa: BLE001 - any trouble: the model answers instead
         return None

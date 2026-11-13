@@ -32,6 +32,7 @@ pib tva rsa smic csg crds ifsi caf cnrs sncf ratp edf ue onu otan ugap plf lfi o
 why what how who where the is are and or of to in for money tax taxes cost'''.split())
 ROWS = ('azertyuiop', 'qsdfghjklm', 'wxcvbn', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm')
 FREQUENT = 20     # lines of spending: a word seen that often is a real word, good for the typo and the 3-letter tests
+COMMON = 300      # a word of that many lines is a subject of its own (« tramway », « camping »), not a commune misspelt (fiche.py)
 REPLY = ('Je n’ai reconnu aucun mot dans ce message. Posez votre question en quelques mots sur l’argent public : une '
          'commune, un impôt, une dépense, un organisme, une personnalité.\n\nPour aller plus loin :\n'
          '- À combien s’élève la dette publique par Français ?\n'
@@ -54,7 +55,7 @@ def _load() -> dict:
     with _lock:
         if _voc:
             return _voc
-        words, frequent = set(), set()
+        words, frequent, common = set(), set(), set()
         try:
             for path in (S.DATA_DIR / 'search' / 'lexicon').glob('*.json'):
                 for row in json.loads(path.read_text(encoding='utf-8')):
@@ -63,8 +64,10 @@ def _load() -> dict:
                         words.add(w)
                         if row[1] >= FREQUENT and len(w) >= 4:
                             frequent.add(w)
+                        if row[1] >= COMMON:
+                            common.add(w)
         except (OSError, ValueError, IndexError, TypeError):
-            words, frequent = set(), set()
+            words, frequent, common = set(), set(), set()
         tri = set()
         for w in frequent | {w for w in EVERYDAY if len(w) >= 4}:
             p = f'^{w}$'
@@ -72,7 +75,7 @@ def _load() -> dict:
         by_len: dict = {}
         for w in frequent:
             by_len.setdefault(len(w), set()).add(w)
-        _voc.update(words=words, frequent=by_len, tri=tri, ready=bool(words))
+        _voc.update(words=words, frequent=by_len, common=common, tri=tri, ready=bool(words))
         return _voc
 
 

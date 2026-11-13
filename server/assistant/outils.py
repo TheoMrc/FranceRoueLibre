@@ -296,6 +296,12 @@ def dossier_beneficiaire(nom: str) -> dict:
         if not tokens:
             return {'error': 'nom vide'}
         match = 'who : "' + ' '.join(tokens) + '"'
+        # « Orchestre Bordeaux Aquitaine » for « ORCHESTRE NATIONAL BORDEAUX AQUITAINE », « association Detours Cunlhat »:
+        # when the name is found nowhere as written, every significant word anywhere in the body's name
+        small = set('la le les de des du un une et en au aux sur pour association asso societe ste sarl sas'.split())
+        kept = [t for t in tokens if t not in small and len(t) >= 2]
+        loose = 'who : (' + ' '.join(t + ('*' if len(t) >= 4 else '') for t in kept) + ')' if len(kept) >= 2 else ''
+    widened = False
     with T._sql_lock:
         try:
             db = T._sql_connection()
@@ -305,6 +311,10 @@ def dossier_beneficiaire(nom: str) -> dict:
         try:
             per = db.execute(f'SELECT src, year, COUNT(*), SUM(CASE WHEN fw = 0 THEN amount END), SUM(fw) FROM doc WHERE {where} '
                              f'GROUP BY src, year ORDER BY src, year', args).fetchall()
+            if not per and not by_siren and loose:
+                args, widened = [loose], True
+                per = db.execute(f'SELECT src, year, COUNT(*), SUM(CASE WHEN fw = 0 THEN amount END), SUM(fw) FROM doc WHERE {where} '
+                                 f'GROUP BY src, year ORDER BY src, year', args).fetchall()
             names = db.execute(f'SELECT who, siren, COUNT(*) FROM doc WHERE {where} GROUP BY who, siren ORDER BY 3 DESC LIMIT 8', args).fetchall()
             top = db.execute(f'SELECT src, year, amount, title, who, extra, dept FROM doc WHERE {where} AND fw = 0 '
                              f'ORDER BY amount DESC LIMIT 10', args).fetchall()
@@ -322,7 +332,9 @@ def dossier_beneficiaire(nom: str) -> dict:
         if amount:
             s['par_annee_eur'][year] = round(amount)
     sirens = sorted({s for _, s, _ in names if s})
-    return T.clip({'recherche': q, 'par_source': sources,
+    wide = {'recherche_elargie': 'Aucun organisme de ce nom exact : lignes des organismes dont le nom contient tous ces mots. '
+                                 'Vérifier dans noms_trouves que c’est bien l’organisme demandé, et le dire.'} if widened else {}
+    return T.clip(wide | {'recherche': q, 'par_source': sources,
                    'noms_trouves': [{'nom': w, 'siren': s, 'lignes': n} for w, s, n in names],
                    'plus_grosses_lignes': [{'source': T.SRC.get(s), 'annee': y, 'montant_eur': round(a or 0), 'objet': (t or '')[:160],
                                             'beneficiaire_ou_acheteur': w, 'programme_ou_famille': e, 'dept': d} for s, y, a, t, w, e, d in top],

@@ -37,5 +37,15 @@
     ["recherche_web", {"question": "cantine du Sénat subvention"}, ["answer"]],
     ["recherche_web", {"question": "encore"}, [], true]]},
   {"q": "Outil inconnu", "appels": [
-    ["outil_qui_n_existe_pas", {}, [], true]]}
+    ["outil_qui_n_existe_pas", {}, [], true]]},
+  {"q": "Quels marchés la ville de Villepinte a-t-elle passés ?", "appels": [
+    ["rechercher_depenses", {"requete": "Villepinte marché"}, ["recherche_elargie", "pas forcément côte à côte"]],
+    ["rechercher_depenses", {"requete": "xyzzq bordeaux"}, ["lignes_par_mot", "Mots absents"]]]},
+  {"q": "Que dépense Clermont Auvergne Métropole ?", "appels": [
+    ["dossier_collectivite", {"nom": "Clermont Auvergne Métropole", "niveau": "gfp"}, ["CLERMONT AUVERG METROPOLE"]],
+    ["dossier_collectivite", {"nom": "Région Île-de-France", "niveau": "regions"}, ["Île-de-France"]],
+    ["requete_sql", {"sql": "SELECT d.year, SUM(d.amount) FROM doc d WHERE d.id IN (SELECT rowid FROM fts WHERE fts MATCH 'piscine niort*') AND d.fw = 0 GROUP BY d.year"}, ["lignes"]],
+    ["requete_sql", {"sql": "SELECT * FROM doc JOIN fts ON doc.id = fts.rowid WHERE doc.title MATCH 'piscine' LIMIT 1"}, ["Forme correcte"], true]]},
+  {"q": "Combien coûte Gérard Larchet ?", "appels": [
+    ["personnalite", {"nom": "Gérard Larchet"}, ["attention", "Gérard Larcher"]]]}
  ]}

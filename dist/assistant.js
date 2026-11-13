@@ -284,6 +284,20 @@
      questions): each question becomes a button that asks it. */
   function nextQuestions(box) {
     if (!box || box.querySelector('.ai-next')) return;
+    /* « Résultat après correction automatique : **Christine Lavarde** » then « - Je cherchais vraiment « Christine
+       lagarde » » (an answer given for a corrected spelling: personnes.py, fiche.py): the notice stays above the
+       answer, as a search engine shows it, and the line under it becomes a button that asks for the words as typed */
+    const fix = [...box.querySelectorAll('p')].find(p => /^résultat après correction automatique/i.test(p.textContent.trim()));
+    const meant = fix?.nextElementSibling;
+    if (fix) fix.classList.add('ai-fix');
+    if (fix && meant && /^(UL|OL)$/.test(meant.tagName) && /^je cherchais vraiment/i.test(meant.textContent.trim())) {
+      const typed = [...meant.querySelectorAll('li')].map(li => li.textContent.trim()).filter(t => t.length > 3 && t.length < 160).slice(0, 1);
+      const div = document.createElement('div');
+      div.className = 'ai-next ai-next--fix';
+      div.innerHTML = typed.map(t => `<button type="button">${esc(t)}</button>`).join('');
+      div.addEventListener('click', e => { const b = e.target.closest('button'); if (b && !busy) ask(b.textContent); });
+      meant.replaceWith(div);
+    }
     const head = [...box.querySelectorAll('p')].find(p => /^pour aller plus loin/i.test(p.textContent.trim()));
     const list = head?.nextElementSibling;
     if (!list || !/^(UL|OL)$/.test(list.tagName)) return;

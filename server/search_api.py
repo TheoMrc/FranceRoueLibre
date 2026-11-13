@@ -1,8 +1,12 @@
 """Search API of francerouelibre.fr: the same full-text search as the browser engine (dist/search-core.js), run on the
 server next to the SQLite index, so a search reads a local file instead of hundreds of HTTP range requests.
 
-GET /api/search?q=mise+en+place[&prefix=1]  →  JSON
+GET /api/search?q=mise+en+place[&prefix=1][&souple=1]  →  JSON
   lines   number of matching published lines
+  mode    only with souple=1, when the words are found nowhere side by side: 'singulier' (the phrase exists without
+          its plural marks, « croix rouges ») or 'mots' (lines that hold every word, anywhere: « médiathèque Bessières »,
+          « hôpital Ajaccio »), with « requete » the words searched in the end. Without lines at all, « mots » gives
+          the number of lines of each word alone, to tell which one is unknown.
   stats   [{src, year, fw, n, amount}]          totals per source, year and framework flag (all matching lines)
   who     [{key, label, siren, src, n, value}]  largest beneficiaries / buyers, per source (spending lines only)
   extra   [{key, label, src, n, value}]         largest programmes / measures / purchase families, per source
@@ -115,6 +119,43 @@ def fts_query(q, prefix):
         return None
     last = len(words) - 1
     return ' + '.join(w + ('*' if i == last and (prefix or len(w) >= 4) else '') for i, w in enumerate(words))
+
+
+SMALL = set('la le les de des du un une et en au aux sur sous pour par avec dans'.split())
+
+
+def _singular(w):
+    """« rouges » → rouge, « bureaux » → bureau ; « croix », « prix », « paris », « bus » stay as they are."""
+    if len(w) < 5:
+        return w
+    if w.endswith('s') and not w.endswith(('ss', 'us', 'is')):
+        return w[:-1]
+    return w[:-1] if w.endswith(('aux', 'eux')) else w
+
+
+def loose_queries(q):
+    """What to try when the words are found nowhere side by side: [(mode, FTS5 query, words)]. First the phrase
+    without its plural marks (« croix rouges » → croix rouge), then every word anywhere in the line, each with its
+    endings (« médiathèque Bessières », « hôpital d'Ajaccio »: the words are in the label and in the buyer's name)."""
+    words = [w for w in WORD.findall(norm(q)) if len(w) >= 2]
+    out = []
+    single = [_singular(w) for w in words]
+    if single != words and words:
+        out.append(('singulier', ' + '.join(w + ('*' if i == len(single) - 1 and len(w) >= 4 else '') for i, w in enumerate(single)), single))
+    kept = [w for w in single if w not in SMALL]
+    if len(kept) >= 2:
+        out.append(('mots', ' '.join(w + ('*' if len(w) >= 4 else '') for w in kept), kept))
+    return out
+
+
+def word_counts(words):
+    """Lines that hold each word alone (table term of the index): which word of a search without result is unknown."""
+    try:
+        db = connection()
+        found = dict(db.execute(f'SELECT norm, df FROM term WHERE norm IN ({",".join("?" * len(words))})', words))
+    except sqlite3.Error:
+        return []
+    return [{'mot': w, 'lignes': found.get(w, 0)} for w in dict.fromkeys(words)]
 
 
 try:
@@ -273,26 +314,43 @@ class Handler(BaseHTTPRequestHandler):
         if not match:
             return self.send(400, {'error': 'empty query'})
         started = time.monotonic()
+        status, result = self.run(match)
+        loose = (params.get('souple') or ['0'])[0] == '1' and not match.startswith('siren:')
+        if status == 200 and not result.get('lines') and loose:
+            for mode, again, words in loose_queries(q):
+                status2, other = self.run(again)
+                if status2 == 200 and other.get('lines'):
+                    result = dict(other, mode=mode, requete=' '.join(words))
+                    break
+            else:
+                with LOCK:
+                    result = dict(result, mots=word_counts([w for w in WORD.findall(norm(q)) if len(w) >= 2][:12]))
+        if status != 200:
+            return self.send(status, result, cache=False)
+        self.send(200, dict(result, ms=round(1000 * (time.monotonic() - started))))
+
+    def run(self, match):
+        """(HTTP status, body) of one FTS5 query: from the answers already computed, else searched under the lock."""
         with RESULTS_LOCK:
             cached = RESULTS.get(match)
             if cached is not None:
                 RESULTS.move_to_end(match)
         if cached is not None:
-            return self.send(200, dict(cached, ms=round(1000 * (time.monotonic() - started))))
+            return 200, cached
         with RESULTS_LOCK:
             if WAITING[0] >= MAX_WAITING:
-                return self.send(503, {'error': 'busy'}, cache=False)
+                return 503, {'error': 'busy'}
             WAITING[0] += 1
         try:
             if not LOCK.acquire(timeout=WAIT):
-                return self.send(503, {'error': 'busy'}, cache=False)
+                return 503, {'error': 'busy'}
             try:
                 result = dict(search(match))
             finally:
                 LOCK.release()
         except sqlite3.OperationalError as error:
             interrupted = 'interrupt' in str(error)
-            return self.send(503 if interrupted else 400, {'error': 'too slow' if interrupted else 'bad query'}, cache=False)
+            return (503 if interrupted else 400), {'error': 'too slow' if interrupted else 'bad query'}
         finally:
             with RESULTS_LOCK:
                 WAITING[0] -= 1
@@ -300,8 +358,7 @@ class Handler(BaseHTTPRequestHandler):
             RESULTS[match] = result
             while len(RESULTS) > RESULTS_MAX:
                 RESULTS.popitem(last=False)
-        result = dict(result, ms=round(1000 * (time.monotonic() - started)))
-        self.send(200, result)
+        return 200, result
 
     def log_message(self, *args):  # nginx logs the requests (and the searched words, see the module's docstring)
         pass

@@ -198,5 +198,142 @@ class PersonTest(unittest.TestCase):
         self.assertEqual(self.P.cards('croix rouge'), [])
 
 
+
+@unittest.skipUnless(HAS_DATA and HAS_INDEX and HAS_ELUS, 'dist/data absent')
+class JournalNovember13Test(unittest.TestCase):
+    """What the journal of 2026-11-10 to 13 showed: a corrected spelling is said first, with a way to disagree
+    (« Christine lagarde » had been answered with Christine Lavarde, silently); a place beats the public figure of
+    the same name; everyday words are not communes; a question more precise than the summary goes to the model."""
+
+    def setUp(self):
+        from assistant import fiche
+        self.F = fiche
+
+    def ask(self, *texts):
+        return self.F.answer(convo(*texts))
+
+    def test_corrected_spelling_is_announced(self):
+        for q, name, typed in (('combien coute aurore berger', 'Aurore Bergé', 'aurore berger'),
+                               ('combien coute gerard larchet', 'Gérard Larcher', 'gerard larchet'),
+                               ('Colbié', 'Corbie (80)', 'Colbié'), ('valencienens', 'Valenciennes (59)', 'valencienens')):
+            r = self.ask(q)
+            self.assertIsNotNone(r, q)
+            self.assertTrue(r['reply'].startswith(f'Résultat après correction automatique : **{name}**'), r['reply'][:90])
+            self.assertIn(f'- Je cherchais vraiment « {typed} »', r['reply'], q)
+        for q in ('Combien nous coûte Gérard Larcher ?', 'combien coute macron', 'Carcassonne', '33980',
+                  "Combien d'argent public reçoit ou dépense « Bruno lemaire » ?"):
+            self.assertNotIn('correction automatique', self.ask(q)['reply'], q)
+
+    def test_i_meant_what_i_wrote_goes_to_the_model(self):
+        before = ('Coût Christine lagarde', 'Résultat après correction automatique : **Christine Lavarde**…')   # before she was in the data
+        for q in ('Je cherchais vraiment « Christine lagarde »', 'Je cherchais vraiment « Colbié »', 'je cherche bien "Lagarde"'):
+            self.assertIsNone(self.ask(*before, q), q)
+            self.assertIsNone(self.ask(q), q)
+
+    def test_the_model_is_warned_of_a_near_name(self):
+        from assistant import personnes
+        r = personnes.tool('Christine Lagarde')
+        if 'attention' in r:   # as long as the data does not have her: the near name is flagged, never given as hers
+            self.assertIn('Christine Lavarde', r['attention'])
+        else:
+            self.assertEqual(r['personnes'][0]['nom'], 'Christine Lagarde')
+        self.assertNotIn('attention', personnes.tool('Gérard Larcher'))
+
+    def test_a_place_beats_the_figure_of_the_same_name(self):
+        for q, place in (('Marseille', '**Marseille**'), ('marseille', '**Marseille**'), ('Thiers', '**Thiers**')):
+            r = self.ask(q)
+            self.assertEqual(r['saved'], 'lieu', q)
+            self.assertIn(place, r['reply'], q)
+        from assistant import personnes
+        self.assertEqual(personnes.cards('thiers'), [])
+
+    def test_everyday_words_are_not_communes(self):
+        cannes = ('Quelles sont les informations disponibles sur les dépenses de Cannes (06) ?', '**Cannes** · …')
+        for q in ("comment l'argent est il dépensé", "Combien d'argent public reçoit ou dépense « taxes par habitant » ?",
+                  "Quelle est l'évolution du poids de la dette depuis 2000", "combien nous coute l'AFA"):
+            self.assertIsNone(self.ask(q), q)
+        for q in ('Impôt des plus riche', "Quelle association à touché le plus par an et comment elle s'appelle ?",
+                  "combien conte les associations de la commune et combien en a t'il ?", 'dette moyenne par commune'):
+            self.assertIsNone(self.ask(*cannes, q), q)
+        for q in ('Est ce que cette ville est endetté', "Comment est dépensé l'argent de la commune", 'compte de mon village'):
+            r = self.ask(*cannes, q)   # the commune of the conversation, not Cette-Eygun, Argent-sur-Sauldre, Village-Neuf
+            self.assertIsNotNone(r, q)
+            self.assertIn('Cannes', r['reply'], q)
+        for q, name in (('Impôts de la commune de Riche', 'Riche'), ('dette de Marie 06', 'Marie'), ('sion est il endetté', 'Sion')):
+            self.assertIn(name, self.ask(q)['reply'], q)   # named for sure: still answered
+
+    def test_which_commune(self):
+        r = self.ask("Quels projets de la commune du Dorat ont été aidés par l'État ?")
+        self.assertIn('Haute-Vienne', r['reply'])                 # Le Dorat (87), not Dorat (63)
+        r = self.ask('endettement montbrun les bains', '…', 'recettes de montbrun')
+        self.assertIn('Montbrun-les-Bains', r['reply'])           # the commune of the conversation
+        for q, name in (('depense commune 64260 buzy', 'Buzy'), ('Combien d association à Albert 80300', 'Albert'),
+                        ('comparaison a st quentin 02100', 'Saint-Quentin')):
+            self.assertIn(name, self.ask(q)['reply'][:120], q)   # the commune named with the postal code, not the list
+        self.assertIn('Dette du Havre', self.ask('Quelle est la dette du Havre ?')['reply'])
+        self.assertIn('Élus des Mureaux', self.ask('Combien coûtent les élus des Mureaux ?')['reply'])
+        self.assertIn('Associations d’Albert', self.ask('Combien d association à Albert 80300')['reply'])
+        r = self.ask('Quelles associations de Le Tour-Du-Parc reçoivent le plus de subventions de l’État ?')
+        self.assertIn('Associations du Tour-du-Parc', r['reply'])   # the « du » of the name, not the commune Le Parc
+        self.assertIn('du Croisic', self.ask('Frais de personnel du Croisic par rapport aux autres communes de même taille')['reply'])
+
+    def test_a_subject_is_not_a_misspelt_commune(self):
+        from assistant import charabia
+        charabia._load()
+        self.assertIsNone(self.ask('Tramway'))                     # had been answered with the village of Trambly
+        self.assertIn('Île-de-Bréhat', self.ask('bréhat')['reply'])   # had been answered with Bréhal (Manche)
+        self.assertIn('Carcassonne', self.ask('Carcassone')['reply'])
+
+    def test_more_precise_than_the_summary(self):
+        for q in ('Que dépense le CA Grand Périgueux ?', "Quelles sont les recettes d'investissement de La Roche-sur-Yon en 2025 ?",
+                  'combien y a t il eu de marchés sous les 90 000€ à carcans 33121', 'Quel est le budget de 2026 de la commune de Sada',
+                  'Quelles subventions la commune de Bégard verse-t-elle aux associations ?', 'taxe foncière loubedat 32110',
+                  'quelles sont les associations subventionnées par andolsheim', "combien touche l'association de bmx a entrechaux",
+                  "Quelles associations reçoivent le plus de subventions de l'État dans l'Ain ?",
+                  "Quelles associations ont reçu le plus de subventions de l'État en 2010 ?", 'quel est le coût des retraites en 2025'):
+            self.assertIsNone(self.ask(q), q)
+        for q, saved in (('Quelles associations reçoivent le plus de subventions de l’État ?', 'associations'),
+                         ('Combien coûtent les retraites ?', 'retraites'), ('Combien nous a coûté Bruno Le Maire ?', 'dette-le-maire')):
+            self.assertEqual(self.ask(q)['saved'], saved, q)
+
+    def test_a_commune_named_like_a_departement(self):
+        r = self.ask('Quelles sont les informations disponibles sur les dépenses de La Réunion (47) ?')
+        self.assertIn('Lot-et-Garonne', r['reply'][:120])
+        self.assertIn('- Quelles sont les informations disponibles sur les dépenses du département La Réunion (974) ?', r['reply'])
+        self.assertNotIn('aller plus loin', self.ask('Quelles sont les informations disponibles sur les dépenses de Paris (75) ?')['reply'])
+
+
+@unittest.skipUnless(HAS_INDEX, 'index de recherche absent')
+class LooseSearchTest(unittest.TestCase):
+    """Words found nowhere side by side: the lines that hold them all, and the result says so (60 % of the Loupe's
+    searches found nothing in the journal of November 2026: « médiathèque Bessières », « Villepinte marché »)."""
+
+    def test_all_the_words(self):
+        import os
+        os.environ.setdefault('ASSISTANT_SEARCH_API', 'http://127.0.0.1:9')
+        from assistant import tools
+        r = tools.rechercher_depenses('Villepinte marché')
+        self.assertGreater(r['lignes'], 0)
+        self.assertIn('pas forcément côte à côte', r['recherche_elargie'])
+        self.assertNotIn('recherche_elargie', tools.rechercher_depenses('piscine'))
+        r = tools.rechercher_depenses('xyzzq bordeaux')
+        self.assertEqual(r['lignes'], 0)
+        self.assertEqual(r['lignes_par_mot']['xyzzq'], 0)
+        self.assertIn('xyzzq', r['note'])
+
+    def test_names_of_the_accounts(self):
+        from assistant import tools
+        for name, level, want in (('Clermont Auvergne Métropole', 'gfp', 'CLERMONT'), ('Communauté de communes des Avaloirs', 'gfp', 'AVALOIRS'),
+                                  ('Métropole du Grand Nancy', 'gfp', 'NANCY'), ('Région Île-de-France', 'regions', 'Île-de-France'),
+                                  ("Collectivité européenne d'Alsace", 'departements', 'Alsace')):
+            self.assertIn(want, (tools.comptes_collectivite(name, level).get('entite') or {}).get('nom', ''), name)
+        self.assertIn('error', tools.comptes_collectivite('Nouvelle-Calédonie', 'regions'))
+
+    def test_sql_hint(self):
+        from assistant import tools
+        r = tools.requete_sql("select * from doc join fts on doc.id = fts.rowid where doc.title match 'piscine' limit 1")
+        self.assertIn('Forme correcte', r['error'])
+
+
 if __name__ == '__main__':
     unittest.main()

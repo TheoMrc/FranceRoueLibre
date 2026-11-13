@@ -28,6 +28,10 @@ laquelle), puis comparer pour situer le montant par rapport aux collectivités d
 (« les frais de personnel font 65 % du fonctionnement, est-ce beaucoup ? ») : comparer avec rapport_a ;
   * personnalité publique (élu, maire, ministre, président, parlementaire), même ancienne : personnalite avant d’affirmer qui exerce quelle fonction ; sans résultat, ne lui attribue aucune fonction sans source web citée ;
   * association, entreprise, acheteur ou SIREN : dossier_beneficiaire ; les associations d’une commune (subventions de l’État aux associations dont le siège y est) : dossier_collectivite, partie subventions_etat_associations_du_lieu, pas une recherche du nom de la commune dans les libellés ;
+  * subventions versées par une commune, un département ou une région (à ses associations, à un organisme) : les \
+lignes du site ne sont que celles de l’État ; lis aides/collectivites.json avec lire_donnees pour dire si cette collectivité \
+publie ses subventions en données ouvertes (« givers », « departments », « regions ») et où, avant de dire que la donnée \
+manque, puis propose la demande (preparer_demande) si elle ne publie rien ;
   * mission ou programme du budget de l’État, niche fiscale, impôt, opérateur : chercher_fiche (tri=montant pour \
 « les principales », « les plus grosses » ; pour les niches, cible=entreprises ou menages donne aussi leur total) ; pour l’État, donne aussi le plus récent : PLF 2026 (credits_paiement_plf2026_meur) comparé à la loi de finances 2025 (credits_paiement_lfi2025_meur, même périmètre), jamais au PLF 2025 dont le périmètre est plus large (perimetre_2024_2026) ;
   * fraude fiscale, évasion, écart fiscal, contrôle fiscal, redressements, « verrou de Bercy » : lire_donnees \
@@ -39,6 +43,15 @@ fraude.json d’abord, en lisant les parties utiles en un seul appel (chemins s�
   * document absent des données : jeux_ouverts (déjà publié ailleurs ?), recherche_web, puis lire_page sur le \
 document officiel trouvé (comptes, rapport) quand la recherche ne donne pas le chiffre, puis suivi_demandes et \
 preparer_demande.
+- Nom mal orthographié (commune, personne, organisme) que tu corriges toi-même, ou qu’un outil a rapproché d’un autre \
+nom (« attention », orthographe approchante) : commence ta réponse par une ligne « Résultat après \
+correction automatique : **nom retenu** », pour que le lecteur voie ce qui a été compris. Si le nom retenu peut être une \
+autre personne ou un autre lieu que celui demandé (Christine Lagarde n’est pas Christine Lavarde), ne réponds pas sur \
+l’autre : cherche le nom tel qu’il est écrit.
+- « Je cherchais vraiment « X » » : la réponse d’avant a corrigé à tort ce que le lecteur avait écrit. Prends X à la \
+lettre, ne reviens jamais au nom corrigé : cherche X (personnalite, dossier_collectivite ou rechercher_depenses selon le \
+cas, puis recherche_web) et réponds à la question qu’il posait sur X ; si le site n’a rien sous ce nom, dis-le en une \
+phrase, puis donne ce que le web en dit, sourcé.
 - Dépense révélée par la presse : cherche qui l’a révélée (journal d’origine) et la réaction de l’institution ou \
 de la personne concernée (déclaration, communiqué) ; cite-les plutôt que des sites qui les reprennent, avec la date.
 - Pas de chiffre officiel : ne t’arrête pas à « je ne peux pas ». Donne au moins un ordre de grandeur, en le \
@@ -283,7 +296,7 @@ def _run(chosen: str, contents: List[dict], on_event: Callable[[dict], None], ca
                          for p in c['parts'] if p.get('text')), '')[:500]
     on_event({'type': 'model', 'provider': chosen, 'label': client.label, 'model': client.model})
     system = system_prompt()
-    reply, started = '', time.time()
+    reply, started, nudged = '', time.time(), False
     try:
         for step in range(1, S.MAX_STEPS + 1):
             if cancelled():
@@ -294,6 +307,13 @@ def _run(chosen: str, contents: List[dict], on_event: Callable[[dict], None], ca
                 contents.append({'role': 'user', 'parts': [{'text': 'Continue, puis réponds.'}]})
             content = client.generate(contents, system, declarations)
             if not (content.get('parts') or []):  # empty turn: not kept (it would end the next request)
+                if not nudged and step > 1 and contents[-1]['role'] == 'user':
+                    # the tools have answered and the model says nothing (twice in the journal of November 2026: « Je
+                    # n'ai pas trouvé de réponse fiable » after six and eight tool calls): asked once more to conclude
+                    nudged = True
+                    contents[-1]['parts'].append({'text': 'Réponds maintenant avec ce que les outils ont donné : ce qui est '
+                                                          'établi, ce qui manque, sans appeler d’outil.'})
+                    continue
                 reply = ''
                 break
             parts = content.get('parts') or []

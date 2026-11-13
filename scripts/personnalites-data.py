@@ -137,17 +137,34 @@ CATEGORIES = ['Catégorie:Ministre de la Cinquième République', 'Catégorie:Mi
 
 
 def category_titles():
-    """Articles of the French Wikipedia categories of ministers, Prime Ministers and Presidents (the infobox people)."""
-    titles = set()
-    for cat in CATEGORIES:
-        params = {'action': 'query', 'list': 'categorymembers', 'cmtitle': cat, 'cmlimit': 500, 'cmtype': 'page'}
+    """Articles of the French Wikipedia categories of ministers, Prime Ministers and Presidents (the infobox people).
+    Most ministers are filed by portfolio only (« Ministre français de l'Économie nationale », « Ministre français du
+    Budget »): the sub-categories of ministers are read too, three levels down. Without them Christine Lagarde, Éric
+    Woerth, Brice Hortefeux or Xavier Darcos were missing (journal of 2026-11-13: « Christine Lagarde » answered with
+    the senator Christine Lavarde)."""
+    titles, seen = set(), set()
+    queue = [(cat, 0) for cat in CATEGORIES]
+    sub = re.compile(r"^Catégorie:(Ministre|Secrétaire d'État|Secrétaire d’État|Sous-secrétaire d'État|Premier ministre|"
+                     r"Haut-commissaire|Membre du gouvernement|Garde des Sceaux)", re.I)
+    while queue:
+        cat, depth = queue.pop(0)
+        if cat in seen:
+            continue
+        seen.add(cat)
+        params = {'action': 'query', 'list': 'categorymembers', 'cmtitle': cat, 'cmlimit': 500, 'cmtype': 'page|subcat'}
         while True:
             r = api(WIKI, params)
-            titles |= {m['title'] for m in r.get('query', {}).get('categorymembers', [])}
+            for m in r.get('query', {}).get('categorymembers', []):
+                if m.get('ns') == 14:
+                    if depth < 3 and sub.match(m['title']):
+                        queue.append((m['title'], depth + 1))
+                elif m.get('ns') == 0:
+                    titles.add(m['title'])
             if 'continue' not in r:
                 break
             params.update(r['continue'])
-            time.sleep(0.5)
+            time.sleep(0.3)
+    print(f'  {len(seen)} catégories lues')
     return sorted(titles)
 
 
@@ -161,8 +178,10 @@ def careers():
     by_title = qids_of_titles(names)
     cats = category_titles()
     print(f'  {len(cats)} articles dans les catégories de ministres et de chefs de l’exécutif')
-    for qid, title in qids_of_titles(cats).items():
-        qids.add(qid)
+    known = set(qids) | set(by_title)
+    from_cats = set(qids_of_titles(cats))
+    only_cats = from_cats - known   # found by a category alone: kept when they lived under the Fifth Republic
+    qids |= from_cats
     print(f'  {len(by_title)} élus nationaux retrouvés sur Wikipédia sur {len(names)}')
     items = entities(qids | set(by_title))
     positions = set()
@@ -186,6 +205,8 @@ def careers():
         for c in claims.get('P570', []):
             t = (((c.get('mainsnak') or {}).get('datavalue') or {}).get('value') or {}).get('time', '')
             dead = t[1:11] if t else dead
+        if qid in only_cats and dead and dead < '1958-10-04':
+            continue   # a minister of Louis XV or of the Third Republic, filed in a portfolio category: not the site's subject
         fns = []
         for c in claims.get('P39', []):
             v = ((c.get('mainsnak') or {}).get('datavalue') or {}).get('value') or {}

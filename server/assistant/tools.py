@@ -44,16 +44,22 @@ DECLARATIONS: List[dict] = [
                     'subventions aux associations 2010-2023, des marchés publics 2014-2026, projets DGCL, Fonds vert, '
                     'aides de minimis, intitulés du budget de l’État). Renvoie le nombre de lignes, les montants par '
                     'source et par année, les principaux bénéficiaires, programmes, départements et les plus grosses '
-                    'lignes. Recherche plein texte sans accents ; le dernier mot est pris avec ses terminaisons.',
+                    'lignes. Recherche plein texte sans accents : d’abord l’expression exacte (mots côte à côte), sinon '
+                    'les lignes qui contiennent tous les mots (le résultat le dit dans recherche_elargie). Un à trois '
+                    'mots précis : le sujet, et au besoin un lieu ou un organisme (« médiathèque Bessières ») ; pas de '
+                    'phrase, pas de mots vagues (« subvention », « association », « dépenses », une année).',
      'parameters': {'type': 'OBJECT', 'properties': {
-         'requete': {'type': 'STRING', 'description': 'Mots à chercher, ex. « vidéoprotection » ou « mise en place »'}},
+         'requete': {'type': 'STRING', 'description': 'Mots à chercher, ex. « vidéoprotection », « mise en place », « piscine Niort »'}},
          'required': ['requete']}},
     {'name': 'requete_sql',
      'description': 'Une requête SQLite SELECT en lecture seule sur l’index de recherche, pour des calculs que '
                     'rechercher_depenses ne fait pas (somme par bénéficiaire, par année, filtre par département ou '
                     'SIREN...). Tables : doc(id, src, year, amount, fw, title, who, siren, extra, dept) une ligne par '
-                    'dépense publiée ; fts(title, who, extra) index FTS5 de doc (rowid = doc.id ; WHERE fts MATCH '
-                    '\'mot1 + mot2*\' ; JOIN doc ON doc.id = fts.rowid) ; who(id, name, siren) ; extra(id, label). '
+                    'dépense publiée (who, extra, title y sont en clair : pas de jointure nécessaire) ; fts(title, who, '
+                    'extra) index FTS5 de doc, à utiliser seulement sous cette forme : SELECT d.year, SUM(d.amount) FROM '
+                    'doc d WHERE d.id IN (SELECT rowid FROM fts WHERE fts MATCH \'piscine niort*\') AND d.fw = 0 GROUP BY '
+                    'd.year (\'mot1 mot2*\' : tous les mots ; \'mot1 + mot2\' : côte à côte ; \'who : mot\' : dans le nom du '
+                    'bénéficiaire ou de l’acheteur). '
                     'src : 1 subventions aux associations, 2 marchés publics, 3 projets DGCL, 4 Fonds vert, 5 aides '
                     'de minimis, 6 budget de l’État PLF 2026. fw = 1 : accord-cadre (montant = plafond, PAS une '
                     'dépense, ne jamais l’additionner aux dépenses). dept : code du département. amount en euros. '
@@ -362,7 +368,14 @@ def _search_inprocess(q: str) -> dict:
     if not match:
         return {'lines': 0}
     with search_api.LOCK:
-        return dict(search_api.search(match))
+        res = dict(search_api.search(match))
+        if not res.get('lines'):   # as the API does with souple=1
+            for mode, again, found in search_api.loose_queries(q):
+                other = dict(search_api.search(again))
+                if other.get('lines'):
+                    return dict(other, mode=mode, requete=' '.join(found))
+            res['mots'] = search_api.word_counts([w for w in search_api.WORD.findall(search_api.norm(q)) if len(w) >= 2][:12])
+        return res
 
 
 def rechercher_depenses(requete: str) -> dict:
@@ -370,7 +383,7 @@ def rechercher_depenses(requete: str) -> dict:
     if not q:
         return {'error': 'requête vide'}
     try:
-        status, res, _ = get_json(f'{S.SEARCH_API}/api/search?q={urllib.parse.quote(q)}', timeout=25)
+        status, res, _ = get_json(f'{S.SEARCH_API}/api/search?q={urllib.parse.quote(q)}&souple=1', timeout=25)
         if status != 200:
             return {'error': f'recherche impossible ({res.get("error") or status})'}
     except NetworkError:
@@ -379,7 +392,16 @@ def rechercher_depenses(requete: str) -> dict:
         except Exception as exc:  # noqa: BLE001
             return {'error': f'recherche indisponible : {exc}'}
     if not res.get('lines'):
-        return {'lignes': 0, 'note': 'Aucune ligne publiée ne contient ces mots. Essayer un synonyme ou un mot plus court.'}
+        alone = res.get('mots') or []
+        unknown = [m['mot'] for m in alone if not m['lignes']]
+        note = 'Aucune ligne publiée ne contient tous ces mots.'
+        if alone and len(alone) > 1:
+            note += (f' Mots absents de toutes les lignes : {", ".join(unknown)} (vérifier l’orthographe, ou chercher sans).'
+                     if unknown else ' Chaque mot existe seul, jamais ensemble dans une même ligne : chercher le mot le plus '
+                                     'précis seul (un nom propre, un sigle), ou dossier_collectivite / dossier_beneficiaire.')
+        else:
+            note += ' Essayer un synonyme, un mot plus court ou le singulier.'
+        return {'lignes': 0, 'lignes_par_mot': {m['mot']: m['lignes'] for m in alone} or None, 'note': note}
     by_src: Dict[int, dict] = {}
     by_year: Dict[int, float] = {}
     for s in res.get('stats', []):
@@ -396,7 +418,11 @@ def rechercher_depenses(requete: str) -> dict:
     top = [{'source': SRC.get(t['src']), 'annee': t['year'], 'montant_eur': t['amount'], 'objet': (t['title'] or '')[:180],
             'beneficiaire': t['who'], 'siren': t['siren'], 'programme_ou_famille': t['extra'], 'dept': t['dept']}
            for t in res.get('top', [])[:15]]
-    return clip({
+    how = {'singulier': f'Aucune ligne avec ces mots tels quels : résultats pour « {res.get("requete")} » (sans les pluriels).',
+           'mots': f'Ces mots ne se suivent dans aucune ligne : résultats pour les lignes qui contiennent tous les mots '
+                   f'({res.get("requete")}), pas forcément côte à côte. Vérifier sur les plus grosses lignes que c’est bien le sujet.'
+           }.get(res.get('mode'))
+    return clip(({'recherche_elargie': how} if how else {}) | {
         'lignes': res['lines'],
         'par_source': [{k: (round(v) if isinstance(v, float) else v) for k, v in d.items()} for d in by_src.values()],
         'depenses_par_annee_eur': {y: round(v) for y, v in sorted(by_year.items())},
@@ -447,6 +473,22 @@ def _sql_connection() -> sqlite3.Connection:
     return _sql_db
 
 
+def _sql_hint(msg: str) -> str:
+    """What to write instead, for the errors the models make most (journal of November 2026: MATCH outside the fts
+    table, a column « fts », who / title / siren ambiguous after a join with the tables who or fts)."""
+    m = msg.lower()
+    if 'match' in m or 'column: fts' in m or 'fts5' in m:
+        return (" . Forme correcte, sans jointure : SELECT d.year, SUM(d.amount) FROM doc d WHERE d.id IN (SELECT rowid "
+                "FROM fts WHERE fts MATCH 'mot1 mot2*') AND d.fw = 0 GROUP BY d.year. Dans MATCH : lettres et chiffres "
+                "seulement, sans accents ni apostrophes ni parenthèses.")
+    if 'ambiguous column' in m:
+        return ' . Ne joindre ni who ni extra ni fts : doc contient déjà who, siren, extra et title en clair (FROM doc seul).'
+    if 'no such column' in m or 'no such table' in m:
+        return (' . Colonnes de doc : id, src, year, amount, fw, title, who, siren, extra, dept. Une chaîne s’écrit entre '
+                "apostrophes simples ('Pyrénées-Orientales').")
+    return ''
+
+
 def requete_sql(sql: str) -> dict:
     sql = str(sql or '').strip().rstrip(';').strip()
     if not re.match(r'(?is)^(select|with)\b', sql):
@@ -467,7 +509,7 @@ def requete_sql(sql: str) -> dict:
         except (sqlite3.Error, sqlite3.Warning) as exc:  # Warning: several statements
             msg = str(exc)
             return {'error': 'requête interrompue après 5 s : ajouter un filtre ou un LIMIT' if 'interrupt' in msg
-                    else f'erreur SQL : {msg[:200]}'}
+                    else f'erreur SQL : {msg[:200]}{_sql_hint(msg)}'}
         finally:
             db.set_progress_handler(None, 0)
     cut = len(rows) > 100
@@ -508,6 +550,43 @@ def _normed(level: str) -> List[tuple]:
     return [(norm(c), norm(n)) for c, n, _ in _entities(level)]
 
 
+# Words of the names of intercommunalities, départements and regions that tell nothing apart (the accounts name them
+# « CC MONT DES AVALOIRS - CCMA », « MET DU GRAND NANCY », « CLERMONT AUVERG METROPOLE CAM »)
+LEVEL_WORDS = set('cc ca cu met metropole communaute commune communes agglomeration agglo urbaine de du des d la le les l et en '
+                  'pays grand grande region regional regionale conseil departement departemental departementale collectivite '
+                  'europeenne territoriale intercommunalite interco'.split())
+
+
+def _loose_entities(level: str, q: str, raw: str = '') -> List[int]:
+    """An intercommunality, a département or a region named in the reader's words, not in those of the accounts:
+    « Communauté de communes des Avaloirs », « Clermont Auvergne Métropole », « Métropole du Grand Nancy », « Région
+    Île-de-France », « Collectivité européenne d'Alsace ». Every significant word must be in the name, cut short or
+    lengthened (« Auverg », « Viganais » for « Le Vigan »). Else, for an intercommunality, the one of the communes named
+    (« Auray Quiberon Terre Atlantique » is the CC AQTA, of Auray and Quiberon)."""
+    toks = [t for t in re.findall(r'[a-z0-9]+', q) if t not in LEVEL_WORDS]
+    if not toks:
+        return []
+    same = lambda w, t: w == t or (min(len(w), len(t)) >= 5 and (w.startswith(t) or t.startswith(w)))
+    found = [i for i, (_, n) in enumerate(_normed(level))
+             if all(any(same(w, t) for w in re.findall(r'[a-z0-9]+', n)) for t in toks)]
+    if found or level != 'gfp':
+        return found
+    try:
+        from . import places
+        places.load(S.DATA_DIR / 'web' / 'communes-lookup.json')
+        codes = set()
+        for t in toks:
+            hit = places.find(t)
+            if hit['type'] == 'nom' and len(hit['communes']) == 1 and hit['communes'][0].get('interco'):
+                codes.add(hit['communes'][0]['interco']['code'])
+        if len(codes) == 1:
+            code = norm(codes.pop())
+            return [i for i, (c, _) in enumerate(_normed(level)) if c == code]
+    except Exception:  # noqa: BLE001
+        pass
+    return []
+
+
 def comptes_collectivite(nom: str, niveau: str = 'communes', agregats: str = '') -> dict:
     level = niveau if niveau in LEVELS else 'communes'
     q = norm(str(nom or '').strip())
@@ -516,6 +595,8 @@ def comptes_collectivite(nom: str, niveau: str = 'communes', agregats: str = '')
     ents = _entities(level)
     exact = [i for i, (c, n) in enumerate(_normed(level)) if c == q or n == q]
     found = exact or [i for i, (_, n) in enumerate(_normed(level)) if q in n]
+    if not found and level != 'communes':
+        found = _loose_entities(level, q, str(nom))
     if not found:
         return {'error': f'aucune entité « {nom} » parmi les {LEVELS[level].lower()}s ; essayer un autre niveau ou le code'}
     if len(found) > 1:
@@ -810,6 +891,11 @@ def dossier_commune(nom: str) -> dict:
             ident['note'] = (f'« {c["ancien_nom"]} » est une ancienne commune, rattachée à {name} en {c["ancienne_depuis"]} : '
                              'ses comptes sont ceux de la commune actuelle' if c.get('ancien_nom') else
                              f'les comptes sont publiés pour toute la ville de {name}, pas par arrondissement')
+        elif hit['type'] == 'approchant':   # « Colbié » read as Corbie: perhaps a typo, perhaps another place
+            ident['attention'] = (f'« {nom} » n’existe pas sous ce nom : {name} est la commune dont le nom s’en approche le plus. '
+                                  'Commence ta réponse par « Résultat après correction automatique : **' + name + '** ». Si le '
+                                  'lecteur a confirmé son orthographe (« Je cherchais vraiment… »), ce n’est pas sa commune : '
+                                  'dis que le site ne connaît pas ce nom et demande le code postal ou le département.')
     except (OSError, ValueError, KeyError, RuntimeError):
         pass
     return clip({

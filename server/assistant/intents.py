@@ -61,6 +61,32 @@ mandat mandats ls frais charges elle-meme sont-ils est-elle a-t-elle t-elle t-il
 NATIONAL_WORDS = set('etat france francais francaise national nationale nationaux pays gouvernement ministere ministeres '
                      'ministre ministres depute deputes senat senateur senateurs president'.split())
 YEAR = re.compile(r'^(19[89]\d|20[0-3]\d)$')
+# Everyday words, first names and surnames that are also the name of a commune, or the first word of one (Riche,
+# Conte, Appelle, Afa, Cette-Eygun, Argent-sur-Sauldre, Village-Neuf, Poids-de-Fiole…). Inside a sentence they name the
+# commune only with a sign that a place is meant: a capital letter in the middle of the sentence, « la commune de … »,
+# a postal code or the département. Found in the journal: « Impôt des plus riche » answered with the taxes of Riche
+# (Moselle), « comment l'argent est-il dépensé » with Argent-sur-Sauldre, « cette ville est-elle endettée » with
+# Cette-Eygun.
+AMBIGUOUS = set('''afa alban alloue angles anjou appelle armes aucun bains bar barges baron barre belle bois bonne borne bourg
+branches bras campagne cases cause cazeneuve celle celles centres cette chaise champ champagne champs change chapelle
+charge chasse chemin chirac coeur conte contre corps cours couture creances creches don ecole eglise entre etang feux
+fonds fourches frais francois garde grace grand grande gras haute hauts hommes hopital jardin jours lacoste lagarde
+laurens lee ligne livre long longue louches loue lourde luc lue lutter lux lys maire maison maisons marche marches marie
+mars martin mer mont monte moulin moyen neant neuves notre nouvelle parce pauvres petit pierre pin pins place plan
+plateau poids poil pont port porte publier quatre rang riche riviere robert roche rocher rouge routes routier rue
+ruelle saint sainte salon sauve seine selles sens simple somme son source suzanne terre terres trois vallee vals ventes
+vers vert viens village ville villes voisins vue allemagne argent avant'''.split())
+PLACE_CUE = re.compile(r'\b(?:villes?|communes?|mairies?|municipalite|village|bourg) (?:de la |de l |de |d |du |des )$')
+# Another level than the commune, or a threshold on amounts: the commune's summary would answer beside the question
+OTHER_LEVEL = re.compile(r'\b(agglo\w*|communaute|metropole|intercommunal\w*|interco|syndicat|sivom|sivu|epci|departement\w*|'
+                         r'regions?|regional\w*|conseil general)\b')
+LEVEL_SIGLE = re.compile(r'\b(CA|CC|CU|EPCI|CD|CR|SIVOM|SIVU)\b')
+THRESHOLD = re.compile(r'\b(sous|moins de|plus de|superieure?s? a|inferieure?s? a|au dessus de|en dessous de|au moins|au plus)\b[^?]*\d')
+ALL_COMMUNES = re.compile(r'\b(par commune|chaque commune|toutes les communes|dette moyenne|depense moyenne|budget moyen|en moyenne)\b')
+PAID_BY_COMMUNE = re.compile(r'\b(verse t elle|donne t elle|par (?:la |le |l )?(?:ville|commune|mairie|municipalite)|'
+                             r'(?:financ|subventionn|vers|aid|donn)\w* par (?!l etat)|'
+                             r'(?:que|qu) (?:donne|verse|attribue|accorde)\w* (?:la |le |l )?(?:ville|commune|mairie|municipalite)|'
+                             r'(?:ville|commune|mairie|municipalite) (?:\w+ ){0,4}(?:donne|verse|attribue|accorde)\w*)')
 SOURCES = [{'title': 'OFGL, comptes des collectivités locales', 'url': 'https://data.ofgl.fr/'}]
 ARTICLES = ('la ', 'le ', 'les ', "l ")
 
@@ -100,16 +126,38 @@ def resolve(text: str, context: Optional[str] = None) -> Tuple[Optional[dict], s
     places.load(S.DATA_DIR / 'web' / 'communes-lookup.json')
     q = norm(text)
     found = places.find(text)
+    alt = re.sub(r'\bdes (?=\w)', 'les ', re.sub(r'\bdu (?=\w)', 'le ', q))
+    if alt != q and found['type'] in ('', 'dans_la_phrase', 'debut', 'approchant'):
+        # « les projets du Dorat » is Le Dorat (87), not Dorat (63); « la dette des Mureaux », « le budget du Mans »
+        again = places.find(alt)
+        n1 = norm(found['communes'][0]['nom']) if found['communes'] else ''
+        n2 = norm(again['communes'][0]['nom']) if again['communes'] else ''
+        bare = n2.split(' ', 1)[1] if ' ' in n2 else ''
+        # not when the « du » belongs to the name already read (« Le Tour-du-Parc » is not Le Parc)
+        inside = f' {n1} ' in f' {q} ' and re.search(r' (?:du|des) ', f' {n1} ')
+        if again['type'] in ('nom', 'dans_la_phrase') and n2.startswith(('le ', 'les ')) and f' {n2} ' in f' {alt} ' \
+                and not inside and re.search(rf'\b(?:du|des) {re.escape(bare)}\b', q):
+            found = again
     kind, communes = found['type'], found['communes']
     if kind == 'dans_la_phrase' and communes and _is_word(communes[0]['nom']):
         # « le maire d'Annecy » names Annecy, not Mairé: the words of the question are taken out, then the place read again
         rest = ' '.join(w for w in q.split() if not _is_word(w))
         found = places.find(rest) if rest else {'type': '', 'communes': []}
         kind, communes = found['type'], found['communes']
+    if kind == 'dans_la_phrase' and communes and not _named(text, q, communes[0], context):
+        return None, ''   # « comment l'argent est-il dépensé » is not about Argent-sur-Sauldre
     if kind in ('', 'debut', 'approchant', 'departement', 'region') or not communes:
         return None, ''
     if kind in ('nom', 'code_postal', 'dans_la_phrase', 'ancienne_commune', 'arrondissement'):
         names = {c['nom'] for c in communes}
+        if context and communes[0]['insee'] != context and kind in ('nom', 'dans_la_phrase'):
+            # « recettes de montbrun » in a conversation about Montbrun-les-Bains: the commune already discussed, not
+            # the Montbrun of another département
+            cc = places.by_insee(context)
+            short = norm(communes[0]['nom'])
+            if cc and norm(cc['nom']).startswith(short + ' ') and f' {norm(cc["nom"])} ' not in f' {q} ' \
+                    and not (set(q.split()) & ({c['dep'].lower() for c in communes} | {cp for c in communes for cp in c.get('codes_postaux') or []})):
+                return cc, kind
         if len(communes) == 1:
             return communes[0], kind
         if len(names) == 1 or kind == 'code_postal':
@@ -126,6 +174,36 @@ def resolve(text: str, context: Optional[str] = None) -> Tuple[Optional[dict], s
 
 
 resolve.homonyms = []
+
+
+def _named(text: str, q: str, c: dict, context: Optional[str] = None) -> bool:
+    """True when a commune found inside a sentence is really named there. A name of several words written in full
+    is; a single word that is also an everyday word (AMBIGUOUS), or a sigle in capitals (« l'AFA »), only with a sign
+    that a place is meant: a capital letter in the middle of the sentence, « la commune de … » before it, its postal
+    code or département in the sentence, or the commune of the conversation."""
+    name = norm(c['nom'])
+    exact = f' {name} ' in f' {q} '
+    if exact and ' ' in name:
+        return True
+    words = name.split()
+    run = name if exact else next((' '.join(words[:k]) for k in range(len(words) - 1, 0, -1) if f' {" ".join(words[:k])} ' in f' {q} '), '')
+    if not run or ' ' in run:
+        return True
+    raw = str(text or '')
+    tokens = re.findall(r'[^\W_]+', raw)
+    mine = [(i, t) for i, t in enumerate(tokens) if norm(t) == run]
+    sigle = any(t.isupper() and 2 <= len(t) <= 5 for _, t in mine) and not raw.isupper()
+    if run not in AMBIGUOUS and not sigle:
+        return True
+    if context and c['insee'] == context:
+        return True
+    if any(i > 0 and t[:1].isupper() and not t.isupper() for i, t in mine):
+        return True
+    before = q[:f' {q} '.find(f' {run} ')]
+    if PLACE_CUE.search(before + ' ' if before else ''):
+        return True
+    said = set(q.split())
+    return c['dep'].lower() in said or bool(said & set(c.get('codes_postaux') or []))
 
 
 def _is_word(name: str) -> bool:
@@ -238,7 +316,7 @@ def _aggregate(d: dict, intent: str, compare: bool) -> List[str]:
         return []
     first, last = _first_last(values)
     v, p = _get(values, last), _get(pop, last) or 0
-    out = [f'**{label} de {head}** : **{eur(v)}** en {last}' + (f', soit **{num(v / p)} € par habitant**.' if p else '.'), '']
+    out = [f'**{label} {places.of(head)}** : **{eur(v)}** en {last}' + (f', soit **{num(v / p)} € par habitant**.' if p else '.'), '']
     if first != last and _get(values, first):
         change = 100 * (v / _get(values, first) - 1)
         from .fiche import prices
@@ -267,7 +345,7 @@ def _debt(d: dict, compare: bool) -> List[str]:
     if not v:
         out = [f'**{head}** n’a **aucune dette** fin {last} (budget principal et budgets annexes).', '']
     else:
-        out = [f'**Dette de {head}** : **{eur(v)}** fin {last}' + (f', soit **{num(v / p)} € par habitant**.' if p else '.'), '']
+        out = [f'**Dette {places.of(head)}** : **{eur(v)}** fin {last}' + (f', soit **{num(v / p)} € par habitant**.' if p else '.'), '']
     out.append(f'- Évolution : {series(debt)}.')
     line = _cmp(d['commune']['code'], 'encours-de-dette', 'Comparaison')
     if line:
@@ -292,7 +370,7 @@ def _health(d: dict) -> List[str]:
     get = lambda r: _get(rows.get(r) or {}, last)
     spend, income, saving, debt = get('Dépenses totales'), get('Recettes totales'), get('Epargne brute'), get('Encours de dette')
     p = _get(pop, last) or 0
-    out = [f'**Finances de {head}**, en {last} :', '']
+    out = [f'**Finances {places.of(head)}**, en {last} :', '']
     if spend is not None:
         out.append(f'- Dépenses totales : {eur(spend)}' + (f' ({num(spend / p)} € par habitant)' if p else '') + '.')
     if income is not None:
@@ -338,7 +416,7 @@ def _elected(d: dict, text: str) -> List[str]:
     head, rows, pop, last = _head(d)
     e = d.get('elus_et_personnel') or {}
     code = d['commune']['code']
-    out = [f'**Élus de {head}**', '']
+    out = [f'**Élus {places.of(head)}**', '']
     mayor = None
     try:
         from . import personnes
@@ -379,10 +457,10 @@ def _associations(d: dict) -> List[str]:
     head, _, _, _ = _head(d)
     a = d.get('subventions_etat_associations_du_lieu')
     if not a or isinstance(a, str):
-        return [f'Aucune subvention de l’État n’est publiée pour une association dont le siège est à **{head}**.', '',
+        return [f'Aucune subvention de l’État n’est publiée pour une association dont le siège est **{places.at(head)}**.', '',
                 'Ces données ne couvrent que les subventions de l’État (annexes « jaunes » des lois de finances) : les '
                 'subventions de la commune, du département ou de la région à ses associations n’y figurent pas.']
-    out = [f'**Associations de {head} subventionnées par l’État** : **{eur(a["total_eur"])}** publiés au total, pour '
+    out = [f'**Associations {places.of(head)} subventionnées par l’État** : **{eur(a["total_eur"])}** publiés au total, pour '
            f'{a["associations"]} association{"s" if a["associations"] > 1 else ""} ({a["lignes"]} lignes).', '']
     for x in a.get('principales') or []:
         out.append(f'- {x["nom"]} : {eur(x["total_eur"])}' + (f' (SIREN {x["siren"]})' if x.get('siren') and len(set(x['siren'])) > 1 else ''))
@@ -399,8 +477,8 @@ def _projects(d: dict) -> List[str]:
     head, _, _, _ = _head(d)
     p = d.get('projets_aides_etat') or {}
     if not p.get('nombre'):
-        return [f'Aucun projet de **{head}** aidé par l’État (DETR, DSIL, DPV, DSID) n’est publié depuis 2018.']
-    out = [f'**Projets de {head} aidés par l’État** : **{eur(p["total_eur"])}** pour {p["nombre"]} projet'
+        return [f'Aucun projet **{places.of(head)}** aidé par l’État (DETR, DSIL, DPV, DSID) n’est publié depuis 2018.']
+    out = [f'**Projets {places.of(head)} aidés par l’État** : **{eur(p["total_eur"])}** pour {p["nombre"]} projet'
            f'{"s" if p["nombre"] > 1 else ""} depuis {min(p["par_annee_eur"])}.', '',
            f'- Par année : {series(p["par_annee_eur"])}.']
     if p.get('par_dispositif_eur'):
@@ -428,7 +506,7 @@ def _contracts(d: dict) -> List[str]:
         rows = db.execute('SELECT year, amount, fw, title, extra FROM doc WHERE src = 2 AND siren LIKE ? ',
                           [prefix + '_']).fetchall()
     if not rows:
-        return [f'Aucun marché public n’est publié sous le SIREN de la commune de **{head}** dans les données essentielles '
+        return [f'Aucun marché public n’est publié sous le SIREN de la commune **{places.of(head)}** dans les données essentielles '
                 f'de la commande publique.', '',
                 'Les marchés peuvent avoir été passés par l’intercommunalité, un syndicat ou une société publique locale, '
                 'ou ne pas avoir été publiés (petits montants).']
@@ -437,7 +515,7 @@ def _contracts(d: dict) -> List[str]:
     by_year = {}
     for y, a, *_ in firm:
         by_year[y] = by_year.get(y, 0) + (a or 0)
-    out = [f'**Marchés publics de {head}** : {num(len(rows))} marché{"s" if len(rows) > 1 else ""} publiés de '
+    out = [f'**Marchés publics {places.of(head)}** : {num(len(rows))} marché{"s" if len(rows) > 1 else ""} publiés de '
            f'{min(r[0] for r in rows)} à {max(r[0] for r in rows)}, dont **{eur(sum(by_year.values()))}** de marchés à montant '
            f'ferme' + (f' et {num(len(frames))} accord{"s" if len(frames) > 1 else ""}-cadre{"s" if len(frames) > 1 else ""} '
                        f'(montant maximal, pas forcément dépensé)' if frames else '') + '.', '']
@@ -465,9 +543,9 @@ BUILD = {'dette': lambda d, t, c: _debt(d, c), 'sante': lambda d, t, c: _health(
          'marches': lambda d, t, c: _contracts(d)}
 LABELS = {'dette': 'Dette', 'sante': 'Finances', 'elus': 'Élus et indemnités', 'associations': 'Associations aidées par l’État',
           'projets': 'Projets aidés par l’État', 'marches': 'Marchés publics', 'compare': 'Comparaison'}
-MORE = {'dette': 'Quelle est la dette de {n} ?', 'sante': 'Quelle est la santé financière de {n} ?',
-        'compare': 'Comment {n} se compare-t-elle aux communes de même taille ?', 'elus': 'Combien coûtent les élus de {n} ?',
-        'associations': 'Quelles associations de {n} reçoivent des subventions de l’État ?',
+MORE = {'dette': 'Quelle est la dette {de} ?', 'sante': 'Quelle est la santé financière {de} ?',
+        'compare': 'Comment {n} se compare-t-elle aux communes de même taille ?', 'elus': 'Combien coûtent les élus {de} ?',
+        'associations': 'Quelles associations {de} reçoivent des subventions de l’État ?',
         'marches': 'Quels marchés publics {n} a-t-elle passés ?', 'personnel': 'Combien {n} dépense-t-elle en personnel ?'}
 
 
@@ -496,7 +574,7 @@ def build(code: str, intent: str, text: str = '', compare: bool = False) -> Opti
     if not lines:
         return None
     name = d['commune']['nom']
-    more = [MORE[k].format(n=name) for k in ('sante', 'compare', 'dette', 'elus', 'associations', 'marches') if k != intent][:3]
+    more = [MORE[k].format(n=name, de=places.of(name)) for k in ('sante', 'compare', 'dette', 'elus', 'associations', 'marches') if k != intent][:3]
     lines += ['', 'Pour aller plus loin :'] + [f'- {m}' for m in more]
     sources = list(SOURCES)
     if intent == 'elus':
@@ -536,14 +614,27 @@ def answer(messages: list) -> Optional[dict]:
         return None   # « quelle ville n'est pas endettée ? »: a ranking of communes, not one commune
     if intent == 'depenses' and re.search(r'\b(plus (grande?s?|grosses?|gros|cher|chere|important\w*)|liste\w*|detail\w*|ventil\w*|reparti\w*)\b', q):
         return None   # « la plus grande dépense », « liste des dépenses »: the overview does not answer it
+    if intent in AGG and intent != 'depenses' and re.search(r'\b(liste\w*|detail\w*|ventil\w*|reparti\w*)\b', q):
+        return None   # « le détail des recettes »: one total and its evolution do not answer it
+    if 'recettes' in found and 'equipement' in found:
+        return None   # « recettes d'investissement »: neither the total revenue nor the equipment spending
+    if re.search(r'\d\s*(?:€|k€|m€|euros?\b)', text, re.I):
+        return None   # « les marchés sous 90 000 € »: a filter on amounts, the summary does not apply it
+    if intent == 'associations' and PAID_BY_COMMUNE.search(q):
+        return None   # « les associations subventionnées par la ville »: the answer here is the State's subsidies only
     users = [m for m in messages if m.get('role') == 'user']
     context = context_place(messages) if len(users) > 1 else None
     commune, how = resolve(text, context)
     if how == 'homonymes':
         return None
+    refers = bool(re.search(r'\b(cette|la|ma|notre|sa) (ville|commune|mairie|municipalite)\b', q))
     if commune:
         words = _place_words(commune)
-    elif context and len(users) > 1 and len(words_q) <= 6 and not set(words_q) & NATIONAL_WORDS:
+        rest = ' '.join(w for w in words_q if w not in words)
+        if OTHER_LEVEL.search(rest) or (LEVEL_SIGLE.search(text) and not text.isupper()):
+            return None   # « que dépense le CA Grand Périgueux » is about the intercommunality, not the commune
+    elif context and len(users) > 1 and len(words_q) <= (9 if refers else 6) and not set(words_q) & NATIONAL_WORDS \
+            and not ALL_COMMUNES.search(q) and not OTHER_LEVEL.search(q):
         code = context
         c = places.by_insee(code)
         words = _place_words(c) if c else set()
@@ -552,6 +643,16 @@ def answer(messages: list) -> Optional[dict]:
         return None
     if not commune or _leftover(q, words):
         return None
+    if THRESHOLD.search(' '.join(w for w in words_q if w not in words)):
+        return None   # « les marchés de plus de 100 000 » (not the « sous » of Clichy-sous-Bois 93390)
+    asked = [int(w) for w in words_q if YEAR.match(w)]
+    if asked and intent not in ('marches', 'projets', 'associations', 'elus'):
+        try:   # « le budget 2026 », « la dette en 2015 »: a year the accounts do not have, the model says so
+            years = [int(y) for y in T._json('local/communes/_pop.json')['years']]
+            if max(asked) > max(years) or min(asked) < min(years):
+                return None
+        except (OSError, ValueError, KeyError):
+            pass
     try:
         return build(commune['insee'], intent, text, compare)
     except Exception:  # noqa: BLE001 - any trouble: the model answers instead

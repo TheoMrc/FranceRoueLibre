@@ -54,7 +54,16 @@ def _narrower(q: str, entry: dict, groups: list, raw: str = '', strict: bool = F
     the question is neither in the saved question nor in the matched word groups, or the question quotes a name."""
     if re.search(r'["«»“”]', str(raw or '')):
         return True
-    known = set(norm(entry.get('question', '')).split()) | COMMON
+    saved = norm(entry.get('question', ''))
+    for year in re.findall(r'\b(?:19|20)\d\d\b', q):   # « … en 2010 »: only when the saved answer is about that year
+        if year not in saved and year not in str(entry.get('reply', '')):
+            return True
+    if _place(q, raw, saved):
+        return True
+    m = re.search(r' (?:a|au|aux|dans|chez|sur) (?:la |le |les |l )?(\w{4,})\s*$', q)
+    if m and m.group(1) not in saved.split() and m.group(1) not in COMMON:
+        return True   # « … à Versaille », « … a entrechaux »: a place the lookup did not recognise, still not the national answer
+    known = set(saved.split()) | COMMON
     stems = [norm(w).strip() for group in groups for w in group]
     extra = [w for w in q.split() if len(w) >= 4 and not w.isdigit() and w not in known
              and not any(w.startswith(s) or s.startswith(w[:5]) for s in stems if s)
@@ -63,6 +72,25 @@ def _narrower(q: str, entry: dict, groups: list, raw: str = '', strict: bool = F
     if any(n and n in extra for n in names):   # a proper name the saved answer does not cover (« Article 1 »)
         return True
     return len(extra) > (0 if strict else 1)
+
+
+LOCATIVE = r'(?:dans l |dans le |dans la |dans les |en |du |de la |de l |des |au |aux |pour le |pour la |pour l |a |a la )'
+
+
+def _place(q: str, raw: str, saved: str) -> bool:
+    """True when the question names a commune, a département or a region that the saved question does not: « les
+    associations les plus subventionnées dans l'Ain », « … à Andolsheim » are not the national list."""
+    try:
+        from . import intents, places
+        commune, how = intents.resolve(raw)
+        if how == 'homonymes':
+            return True
+        if commune and places.norm(commune['nom']) not in saved:
+            return True
+        names = [d['_n'] for d in places._data.get('deps', {}).values()] + list(places._data.get('regions', {}))
+        return any(n and n not in saved and re.search(rf' {LOCATIVE}{re.escape(n)} ', q) for n in names)
+    except Exception:  # noqa: BLE001 - without the lookup (static preview), the words alone decide
+        return False
 
 
 def result(entry: dict) -> dict:
