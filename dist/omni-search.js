@@ -60,7 +60,17 @@
     try { const u = new URL(url, location.href); if (!/index\.html$|\/$/.test(u.pathname)) return url; u.searchParams.set('loupe', '1'); return u.href; }
     catch (e) { return url; }
   };
-  const isQuestion = q => QUESTION.test(q) && norm(q).split(' ').length >= 3;
+  /* a question word anywhere (« gérard larcher coûte combien », « cantine du sénat combien coûte ») counts too */
+  const ASKING = /\b(combien|pourquoi|coutent?|est ce que|c est quoi)\b/;
+  const isQuestion = q => { const n = norm(q).split(' ').length; return n >= 3 && (QUESTION.test(q) || ASKING.test(norm(q))); };
+  /* the Loupe, asked a question: if its code is not there yet, the question waits for it (never a spending search
+     instead of the answer the reader asked for); only without a Loupe on the page does it fall back to the search */
+  function askLoupe(q) {
+    if (window.FRLLoupe) return window.FRLLoupe.ask(q);
+    (window.FRLLoupeQueue = window.FRLLoupeQueue || []).push(q);
+    setTimeout(() => { if ((window.FRLLoupeQueue || []).includes(q)) { window.FRLLoupeQueue = []; location.href = spendUrl(q); } }, 6000);
+    return true;
+  }
   /* pages and sections that match the words typed; the last word may be unfinished */
   function matchSite(entries, q) {
     const words = norm(q).split(' ').filter(w => w.length > 1 && !STOP.has(w));
@@ -116,8 +126,7 @@
       if (item.kind === 'site' || item.kind === 'place' || item.kind === 'report') { close(); location.href = item.kind === 'place' ? withLoupe(item.url) : item.url; }
       else if (item.kind === 'loupe') {
         close(); input.blur();
-        if (window.FRLLoupe) window.FRLLoupe.ask(item.q);
-        else location.href = spendUrl(item.q);
+        askLoupe(item.q);
       } else location.href = spendUrl(item.q);
     };
     function close() { panel.hidden = true; input.setAttribute('aria-expanded', 'false'); root.classList.remove('is-open'); }
@@ -257,7 +266,7 @@
     return attach(form, input, panel, { root });
   }
 
-  window.FRLOmni = { mount, attach, isQuestion, matchSite: async q => matchSite(await siteIndex(), q) };
+  window.FRLOmni = { mount, attach, isQuestion, ask: askLoupe, matchSite: async q => matchSite(await siteIndex(), q) };
   const auto = () => document.querySelectorAll('[data-omni]').forEach(el => mount(el, { size: el.dataset.omni || 'hero' }));
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', auto); else auto();
 })();

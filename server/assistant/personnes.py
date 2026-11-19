@@ -201,6 +201,11 @@ def match(text: str) -> tuple:
             hits = c['people'].get(key) or (c['compact'].get(key.replace(' ', '')) if _joinable(words[a:a + n]) else None)
             if hits:
                 return hits, set(words[a:a + n]), 'nom'
+            # the surname first, as on a list (« ratenon jean hugues »): the same words, the surname moved to the end
+            for k in range(1, n):
+                hits = c['people'].get(' '.join(words[a + k:a + n] + words[a:a + k]))
+                if hits and not any(w in ALLOWED or w in DEFUNCT for w in words[a:a + k]):
+                    return hits, set(words[a:a + n]), 'nom'
     # 2. a typo in a national figure's full name (« gerard larche », « laurent nune », « yaelle braun pivet »)
     if cue or len(words) <= 4:
         for n in range(min(4, len(words)), 1, -1):
@@ -211,6 +216,12 @@ def match(text: str) -> tuple:
                 near = [k for k in c['national_keys'] if k[:1] == key[:1] and _close(k, key)]
                 if len(near) == 1:
                     return c['people'][near[0]], set(words[a:a + n]), 'approchant'
+                # surname first (« ratenon jean hugue »): tried with the surname moved to the end
+                for k in range(1, n):
+                    turned = ' '.join(words[a + k:a + n] + words[a:a + k])
+                    near = [x for x in c['national_keys'] if x[:1] == turned[:1] and _close(x, turned)]
+                    if len(near) == 1 and not any(w in ALLOWED or w in DEFUNCT for w in words[a:a + k]):
+                        return c['people'][near[0]], set(words[a:a + n]), 'approchant'
     # 3. a surname alone, when one national figure bears it (« macron », « larcher », « bayrou »)
     if cue or len(words) <= 3:
         for n in (3, 2, 1):

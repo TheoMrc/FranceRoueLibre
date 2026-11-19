@@ -28,9 +28,17 @@
   let ready = null;
   const ensure = () => ready || (ready = (window.FRLOmni ? Promise.resolve() : load('omni-search.js'))
     .then(() => (typeof FRL_ICONS === 'undefined' ? load('icons.js') : null))
-    .then(() => window.FRLOmni?.attach(form, input, panel)));
+    .then(() => { const box = window.FRLOmni?.attach(form, input, panel); attached = true; return box; }));
   /* until the code is there, a typed search still works: Enter goes to the results page */
-  form.addEventListener('submit', event => { if (!ready) { event.preventDefault(); if (input.value.trim()) location.href = `${form.action}?q=${encodeURIComponent(input.value.trim())}`; } });
+  let attached = false;
+  form.addEventListener('submit', event => {
+    if (attached) return;   // omni-search.js has taken over the box
+    event.preventDefault();
+    const q = input.value.trim();
+    if (!q) return;
+    /* a question goes to the Loupe, once the code that tells questions from searches is loaded */
+    ensure().then(() => { attached = true; if (window.FRLOmni?.isQuestion(q)) window.FRLOmni.ask(q); else location.href = `${form.action}?q=${encodeURIComponent(q)}`; });
+  });
   input.addEventListener('focus', () => ensure().then(() => { if (input.value.trim()) input.dispatchEvent(new Event('input')); }), { once: true });
   if (window.FRLOmni) ensure();
 })();

@@ -181,6 +181,24 @@
     });
   }
 
+  /* A question typed in this box (« combien coûte Gabriel Attal », « gérard larcher coûte combien ») is for the Loupe,
+     not for the index of spending lines: it is asked there, and a line offers to search the words anyway. */
+  async function isQuestion(q) {
+    if (!window.FRLOmni) await loadScript('omni-search.js');
+    return !!window.FRLOmni?.isQuestion(q);
+  }
+  async function askTheLoupe(q) {
+    const L = await waitLoupe();
+    const ok = L ? await L.ask(q) : false;
+    let note = $('srAsked');
+    if (!note) { note = document.createElement('p'); note.id = 'srAsked'; note.className = 'sr-didyoumean'; $('srForm').insertAdjacentElement('afterend', note); }
+    note.hidden = false;
+    note.innerHTML = ok ? `Votre question est posée à la Loupe. <a href="?q=${encodeURIComponent(q)}&exact">Chercher plutôt ces mots dans les dépenses</a>`
+      : `La Loupe est occupée à répondre : réessayez dans un instant, ou <a href="?q=${encodeURIComponent(q)}&exact">cherchez ces mots dans les dépenses</a>.`;
+    $('srInput').value = q;
+    return true;
+  }
+
   async function run(q, { exact = false, from = null } = {}) {
     const runId = ++state.run;
     const stale = () => runId !== state.run;
@@ -496,14 +514,28 @@
 
   function init() {
     $('srExamples').innerHTML = `<span>Exemples :</span>${EXAMPLES.map(word => `<a class="sr-chip" href="?q=${encodeURIComponent(word)}">${esc(word)}</a>`).join('')}`;
-    $('srForm').addEventListener('submit', event => { event.preventDefault(); const q = $('srInput').value; history.pushState(null, '', `?q=${encodeURIComponent(q.trim())}`); run(q); });
+    $('srForm').addEventListener('submit', async event => {
+      event.preventDefault();
+      const q = $('srInput').value;
+      if (await isQuestion(q.trim())) { askTheLoupe(q.trim()); return; }
+      if ($('srAsked')) $('srAsked').hidden = true;
+      history.pushState(null, '', `?q=${encodeURIComponent(q.trim())}`); run(q);
+    });
     $('srSources').addEventListener('click', async event => { const b = event.target.closest('[data-src]'); if (!b) return; state.src = Number(b.dataset.src); state.shown = PAGE; await loadDetails(visibleRows()); render(); });
     $('srSort').addEventListener('change', () => { state.sort = $('srSort').value; refreshList(); });
     $('srMore').addEventListener('click', () => { state.shown += 100; refreshList(); });
     const fromUrl = () => { const p = new URLSearchParams(location.search); return run(p.get('q') || '', { exact: p.has('exact'), from: p.get('de') }); };
     window.addEventListener('popstate', fromUrl);
+    /* arriving from another page of the site with a question in the address (a search box that could not ask the Loupe):
+       it is asked there; « exact » (the link of the note) or an outside link still searches the words */
+    const first = async () => {
+      const p = new URLSearchParams(location.search), q = (p.get('q') || '').trim();
+      const inside = document.referrer && new URL(document.referrer).origin === location.origin;
+      if (q && inside && !p.has('exact') && await isQuestion(q)) { $('srInput').value = q; return askTheLoupe(q); }
+      return fromUrl();
+    };
     fetch('./data/local/departements/_entities.json').then(r => r.json()).then(json => { state.deptNames = Object.fromEntries((json.codes || []).map((code, i) => [code, json.names[i]])); }).catch(() => {});
-    fromUrl();
+    first();
   }
   init();
 })();

@@ -224,6 +224,17 @@ class JournalNovember13Test(unittest.TestCase):
                   "Combien d'argent public reçoit ou dépense « Bruno lemaire » ?"):
             self.assertNotIn('correction automatique', self.ask(q)['reply'], q)
 
+    def test_surname_first_as_on_a_list(self):
+        # journal of 2026-11-19: « ratenon jean hugues » (surname first) gave nothing, the Loupe did not answer
+        for q in ('combien coute ratenon jean hugues', 'combien coute député ratenon jean hugues', 'ratenon jean hugues'):
+            r = self.ask(q)
+            self.assertIsNotNone(r, q)
+            self.assertIn('Jean-Hugues Ratenon', r['reply'], q)
+            self.assertNotIn('correction automatique', r['reply'], q)
+        r = self.ask('combien coute ratenon jean hugue')
+        self.assertTrue(r['reply'].startswith('Résultat après correction automatique : **Jean-Hugues Ratenon**'), r['reply'][:90])
+        self.assertIsNone(self.ask("combien coute l'audivisuel publique"))   # no saved answer: the model
+
     def test_i_meant_what_i_wrote_goes_to_the_model(self):
         before = ('Coût Christine lagarde', 'Résultat après correction automatique : **Christine Lavarde**…')   # before she was in the data
         for q in ('Je cherchais vraiment « Christine lagarde »', 'Je cherchais vraiment « Colbié »', 'je cherche bien "Lagarde"'):
