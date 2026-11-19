@@ -129,7 +129,9 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(S.CLAUDE_ENVELOPE_EXPIRES, dt.datetime(2026, 12, 11))
         self.assertEqual((S.CLAUDE_BUDGET_EUR, S.CLAUDE_DAILY_EUR, S.GEMINI_BUDGET_EUR), (150, 15, 100))
         self.assertLessEqual(S.CLAUDE_BUDGET_EUR, S.CLAUDE_MAX_USD * S.USD_EUR)
-        self.assertEqual(S.GEMINI_UNTIL, dt.date(2026, 11, 17))
+        # the default written in settings.py (scripts/check.py sets another date so that the scripted Gemini runs never expire)
+        source = open(S.__file__, encoding='utf-8').read()
+        self.assertEqual(re.search(r"_date\('GEMINI_UNTIL', '([\d-]*)'\)", source).group(1), '2026-11-17')
 
 
 class ClaudeFormatTest(unittest.TestCase):

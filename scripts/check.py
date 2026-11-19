@@ -48,7 +48,8 @@ TMP = Path(tempfile.mkdtemp(prefix='frl-check-'))
 # before any import of the assistant: fake keys, a throwaway spending ledger, the repo's data
 os.environ.update(ANTHROPIC_API_KEY='cle-de-test', GEMINI_API_KEY='cle-de-test', GEMINI_PROVIDER='api',
                   ASSISTANT_STATE_DIR=str(TMP / 'etat'), ASSISTANT_ENV_FILE=str(TMP / 'pas-de-env'),
-                  MAIL_AUTO_SEND='0', ASSISTANT_SEARCH_API='http://127.0.0.1:9')
+                  MAIL_AUTO_SEND='0', ASSISTANT_SEARCH_API='http://127.0.0.1:9',
+                  GEMINI_UNTIL='2099-12-31')   # the scripted Gemini runs must not depend on the day (its real period ended on 17/11/2026)
 sys.path.insert(0, str(ROOT / 'server'))
 FAILS: list = []
 
@@ -412,7 +413,7 @@ def server():
 
 # ================================================================ optional, billed
 def step_payant(n: int) -> None:
-    for k in ('ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'ASSISTANT_ENV_FILE', 'ASSISTANT_STATE_DIR'):
+    for k in ('ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GEMINI_UNTIL', 'ASSISTANT_ENV_FILE', 'ASSISTANT_STATE_DIR'):
         os.environ.pop(k, None)
     r = subprocess.run([sys.executable, 'scripts/loupe-eval.py', '--only', str(n)], cwd=ROOT,
                        env={k: v for k, v in os.environ.items() if not k.startswith('GEMINI_PROVIDER')})
