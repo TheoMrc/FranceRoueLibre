@@ -177,6 +177,8 @@ NGX
         proxy_pass http://127.0.0.1:8017; proxy_read_timeout 20s;
         proxy_set_header Host $host; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
+    # Phone widget of the editor (deploy/widget.sh); nothing when not installed
+    include snippets/francerouelibre-widget*.conf;
     location ~ /\. { deny all; }
 }
 NGX
@@ -350,6 +352,9 @@ UNIT
 sudo -n systemctl daemon-reload
 sudo -n systemctl enable --now --quiet francerouelibre-stats.timer
 echo "frl-stats installed; next run: $(systemctl show francerouelibre-stats.timer -p NextElapseUSecRealtime --value)"
+
+echo "== phone widget (frl-widget)"
+bash "$DIR/deploy/widget.sh" || echo "widget not installed (the site is not affected)"
 
 echo "== dns"
 PUBLIC=$(curl -4 -s --max-time 5 https://ifconfig.me || true)
