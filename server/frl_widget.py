@@ -3,7 +3,7 @@
 Totaux seulement : ni question, ni lecteur, ni adresse IP. Installé par deploy/widget.sh.
 
   frl-widget collecter        (root, minuteur systemd toutes les 10 min) écrit les totaux des 30 derniers jours
-  frl-widget servir --port N  petite API derrière nginx (/api/widget), en www-data
+  frl-widget servir           petite API derrière nginx (/api/widget), sous son propre compte, sans accès réseau
   frl-widget codes            les appareils validés et ceux qui attendent
   frl-widget valider CODE     autorise l'appareil qui affiche ce code
   frl-widget revoquer NOM     retire un appareil (NOM : les 8 premiers caractères montrés par « codes »)
@@ -11,7 +11,7 @@ Totaux seulement : ni question, ni lecteur, ni adresse IP. Installé par deploy/
 Un appareil inconnu reçoit un identifiant tiré au hasard et un code à six chiffres, et rien d'autre. Il n'a les
 chiffres qu'une fois son code validé ici, à la main. Seule l'empreinte SHA-256 de l'identifiant est gardée."""
 import argparse, collections, contextlib, datetime as dt, fcntl, glob, gzip, hashlib, http.server, json, os, re, secrets
-import shutil, subprocess, sys, time
+import shutil, socket, socketserver, subprocess, sys, time
 from zoneinfo import ZoneInfo
 
 DATA = '/var/lib/francerouelibre/stats/widget.json'
@@ -19,7 +19,9 @@ DEVICES = '/var/lib/francerouelibre/widget/appareils.json'
 JOURNAL = '/var/lib/francerouelibre-assistant/journal'
 STATS = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'frl_stats.py')
 PARIS = ZoneInfo('Europe/Paris')
-DAYS, WAIT, MAX_WAIT = 30, 86400, 30   # jours montrés ; un code vaut 24 h ; 30 codes en attente au plus
+GROUPE = 'frl-widget'
+DAYS, WAIT, MAX_WAIT = 30, 86400, 200   # jours montrés ; un code vaut 24 h ; 200 codes en attente au plus
+OUBLI = 90 * 86400                     # un appareil validé qui ne vient plus depuis 90 jours perd son accès
 IDENT = re.compile(r'^[A-Za-z0-9_-]{43}$')
 
 
@@ -61,7 +63,7 @@ def collect():
     tmp = DATA + '.tmp'
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640), 'w') as f:
         json.dump({'maj': int(time.time() * 1000), 'jours': rows}, f, separators=(',', ':'))
-    shutil.chown(tmp, group='www-data')
+    shutil.chown(tmp, group=GROUPE)
     os.replace(tmp, DATA)
 
 
@@ -81,7 +83,7 @@ def devices():
         except FileNotFoundError:
             reg = {}
         old, now = json.dumps(reg), time.time()
-        for k in [k for k, v in reg.items() if not v['valide'] and now - v['demande'] > WAIT]:
+        for k in [k for k, v in reg.items() if (not v['valide'] and now - v['demande'] > WAIT) or (v['valide'] and now - v.get('vu', v['valide']) > OUBLI)]:
             del reg[k]
         yield reg
         if json.dumps(reg) != old:
@@ -105,8 +107,19 @@ def answer(ident):
             return {'statut': 'attente', 'appareil': ident, 'code': code}
         if not entry['valide']:
             return {'statut': 'attente', 'code': entry['code']}
+        if time.time() - entry.get('vu', 0) > 86400:
+            entry['vu'] = int(time.time())
     with open(DATA) as f:
         return {'statut': 'ok', **json.load(f)}
+
+
+class Serveur(http.server.ThreadingHTTPServer):
+    """Écoute sur la socket Unix ouverte par systemd (seul nginx peut s'y connecter) : le service n'a aucun accès réseau."""
+    address_family = socket.AF_UNIX
+
+    def __init__(self, handler):
+        socketserver.BaseServer.__init__(self, "systemd", handler)
+        self.socket = socket.socket(fileno=3)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -132,12 +145,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('action', choices=('collecter', 'servir', 'codes', 'valider', 'revoquer'))
     ap.add_argument('quoi', nargs='?', default='')
-    ap.add_argument('--port', type=int, default=8019)
     a = ap.parse_args()
     if a.action == 'collecter':
         return collect()
     if a.action == 'servir':
-        return http.server.ThreadingHTTPServer(('127.0.0.1', a.port), Handler).serve_forever()
+        return Serveur(Handler).serve_forever()
     with devices() as reg:
         if a.action == 'valider':
             found = [v for v in reg.values() if not v['valide'] and v['code'] == re.sub(r'\D', '', a.quoi)]
@@ -152,7 +164,7 @@ def main():
                 del reg[k]
         for k, v in reg.items():
             when = lambda t: dt.datetime.fromtimestamp(t, PARIS).strftime('%d/%m/%Y %H:%M')
-            print(k[:8], f'validé le {when(v["valide"])}' if v['valide'] else f'en attente, code {v["code"]}, demandé le {when(v["demande"])}')
+            print(k[:8], f'validé le {when(v["valide"])}, vu le {when(v.get("vu", v["valide"]))}' if v['valide'] else f'en attente, code {v["code"]}, demandé le {when(v["demande"])}')
 
 
 if __name__ == '__main__':
